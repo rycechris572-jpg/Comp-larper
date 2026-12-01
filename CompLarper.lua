@@ -11,7 +11,7 @@ getfenv().PP_SCRAMBLE_RE_NUM = function(...) return ... end
 -- Module table.
 local CompLarper = {}
 
--- Session counters shown on the Home page.
+-- Session counters.
 CompLarper.stats = { startedAt = os.clock(), blocks = 0, m1s = 0, punishes = 0, cancels = 0, stops = 0, hits = 0, damage = 0 }
 
 -- Constants.
@@ -21,6 +21,7 @@ local COLORS = {
 	bg = Color3.fromRGB(14, 10, 30),
 	side = Color3.fromRGB(22, 14, 42),
 	card = Color3.fromRGB(36, 22, 62),
+	frost = Color3.fromRGB(176, 158, 222),
 	accent = Color3.fromRGB(255, 150, 120),
 	accentDark = Color3.fromRGB(170, 70, 130),
 	text = Color3.fromRGB(235, 240, 248),
@@ -124,7 +125,6 @@ local lastMoveEnd = setmetatable({}, { __mode = "k" })
 local counterSeen = setmetatable({}, { __mode = "k" })
 local moves = {}
 local dashes = {}
-local espObjects = {}
 local uiRefreshers = {}
 local friendCache = {}
 -- Learned animations and move timings survive re-executes.
@@ -169,7 +169,6 @@ local lastHealth = 0
 local gui = nil
 local holder = nil
 local presetStatus = "No preset action yet"
-local originalShadows = lightingService.GlobalShadows
 
 local Settings = {
 	friendCheck = false,
@@ -277,10 +276,6 @@ local Settings = {
 	bdcWindow = 0.4,
 	counterBait = true,
 	counterPunish = false,
-	esp = false,
-	fovEnabled = false,
-	fov = 90,
-	noShadows = false,
 	debugConsole = false,
 	presetSlot = "Slot 1",
 	labPing = 60,
@@ -289,18 +284,15 @@ local Settings = {
 	dashPredictor = true,
 	dashAnticipate = true,
 	predictLead = 0.03,
-	uiTransparency = 0.3,
+	uiTransparency = 0.35,
 	animatedBg = true,
-	uiTheme = "Sunset",
-	bgAnimated = true,
-	bgDim = 0.5,
+	uiTheme = "Blossom",
+	bgDim = 0.34,
 	uiScale = 1,
 	toasts = true,
-	hud = true,
 	autoSave = true,
 	keyMenu = TOGGLE_KEY.Name,
 	keyPanic = "None",
-	favorites = "",
 	spinModel = true,
 }
 
@@ -3454,7 +3446,6 @@ local launcher = nil
 local activeDrag = nil
 local infoAccumulator = 0
 local glass = {}
-local blobs = {}
 local particles = {}
 local backdrop = nil
 local backdropFx = nil
@@ -3465,6 +3456,7 @@ local lastTransparency = nil
 -- Everything the premium layer adds lives in one table to stay under the local limit.
 local UI = {
 	themes = {
+		{ name = "Blossom", accent = Color3.fromRGB(255, 158, 190), dark = Color3.fromRGB(190, 90, 140) },
 		{ name = "Sunset", accent = Color3.fromRGB(255, 150, 120), dark = Color3.fromRGB(170, 70, 130) },
 		{ name = "Teal", accent = Color3.fromRGB(94, 234, 212), dark = Color3.fromRGB(45, 140, 128) },
 		{ name = "Violet", accent = Color3.fromRGB(167, 139, 250), dark = Color3.fromRGB(99, 80, 170) },
@@ -3472,8 +3464,8 @@ local UI = {
 		{ name = "Amber", accent = Color3.fromRGB(251, 191, 36), dark = Color3.fromRGB(150, 110, 20) },
 		{ name = "Azure", accent = Color3.fromRGB(96, 165, 250), dark = Color3.fromRGB(52, 100, 170) },
 	},
-	themeNames = { "Sunset", "Teal", "Violet", "Rose", "Amber", "Azure" },
-	theme = "Sunset",
+	themeNames = { "Blossom", "Sunset", "Teal", "Violet", "Rose", "Amber", "Azure" },
+	theme = "Blossom",
 	themed = {},
 	sections = {},
 	sectionOf = setmetatable({}, { __mode = "k" }),
@@ -3482,7 +3474,6 @@ local UI = {
 	badges = {},
 	toasts = {},
 	toastCount = 0,
-	hudLines = {},
 	hudAccumulator = 0,
 	hudFrames = 0,
 	saveAccumulator = 0,
@@ -3800,13 +3791,6 @@ local function applyTheme(name)
 	end
 end
 
----Whether a setting is pinned to the Home page.
----@param key string
----@return boolean
-local function isFavorite(key)
-	return (",%s,"):format(Settings.favorites):find("," .. key .. ",", 1, true) ~= nil
-end
-
 ---Update the changed dot and the pin of every row copy of a setting.
 ---@param key string
 local function refreshDecor(key)
@@ -3816,12 +3800,10 @@ local function refreshDecor(key)
 	end
 
 	local modified = Settings[key] ~= defaultOf(key)
-	local pinned = isFavorite(key)
 	for index = #list, 1, -1 do
 		local entry = list[index]
 		if entry.anchor.Parent then
 			entry.dot.Visible = modified
-			entry.pin.BackgroundTransparency = pinned and 0 or 1
 		else
 			table.remove(list, index)
 		end
@@ -3854,30 +3836,7 @@ local function register(key, refresh, anchor)
 	end
 end
 
----Pin a setting to the Home page or take it off again.
----@param key string
----@param title string
-local function toggleFavorite(key, title)
-	local parts = {}
-	local found = false
-	for entry in Settings.favorites:gmatch("[^,]+") do
-		if entry == key then
-			found = true
-		else
-			table.insert(parts, entry)
-		end
-	end
-
-	if not found then
-		table.insert(parts, key)
-	end
-
-	Settings.favorites = table.concat(parts, ",")
-	refreshDecor(key)
-	notify(title .. (found and " unpinned" or " pinned to Home"), "dim")
-end
-
----Add the changed from default dot and the pin diamond to a setting row.
+---Add the changed from default dot to a setting row.
 ---@param row Frame
 ---@param key string
 ---@param title string
@@ -3895,30 +3854,8 @@ local function decorateRow(row, key, title)
 	themeBind(dot, "BackgroundColor3")
 	corner(dot, 2)
 
-	local hit = newInstance("TextButton", {
-		AnchorPoint = Vector2.new(1, 0.5),
-		Position = UDim2.fromScale(1, 0.5),
-		Size = UDim2.fromOffset(16, 16),
-		BackgroundTransparency = 1,
-		Text = "",
-		AutoButtonColor = false,
-	}, row.Body.Title)
-	local pin = newInstance("Frame", {
-		AnchorPoint = Vector2.new(0.5, 0.5),
-		Position = UDim2.fromScale(0.5, 0.5),
-		Size = UDim2.fromOffset(7, 7),
-		Rotation = 45,
-		BackgroundTransparency = 1,
-		BorderSizePixel = 0,
-	}, hit)
-	themeBind(pin, "BackgroundColor3")
-	newInstance("UIStroke", { Color = COLORS.dim, Transparency = 0.3, Thickness = 1 }, pin)
-	connect(hit.MouseButton1Click, function()
-		toggleFavorite(key, title)
-	end)
-
 	UI.decor[key] = UI.decor[key] or {}
-	table.insert(UI.decor[key], { anchor = row, dot = dot, pin = pin })
+	table.insert(UI.decor[key], { anchor = row, dot = dot })
 	refreshDecor(key)
 end
 
@@ -4021,12 +3958,13 @@ local function addSection(page, title)
 	local card = newInstance("Frame", {
 		Size = UDim2.new(1, 0, 0, 0),
 		AutomaticSize = Enum.AutomaticSize.Y,
-		BackgroundColor3 = COLORS.card,
+		BackgroundColor3 = COLORS.frost,
+		BackgroundTransparency = 0.5,
 		BorderSizePixel = 0,
 		LayoutOrder = nextOrder(page),
 	}, page)
-	corner(card, 10)
-	outline(card, 0.88)
+	corner(card, 12)
+	CompLarper.frost(card)
 	table.insert(glass, card)
 	newInstance("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder }, card)
 
@@ -4083,6 +4021,24 @@ local function addSection(page, title)
 	end)
 
 	return card
+end
+
+---Give a card a frosted glass look: a pale sheen from the top and a bright edge.
+---@param card GuiObject
+function CompLarper.frost(card)
+	newInstance("UIGradient", {
+		Color = ColorSequence.new({
+			ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 255, 255)),
+			ColorSequenceKeypoint.new(1, Color3.fromRGB(176, 166, 204)),
+		}),
+		Rotation = 90,
+	}, card)
+	newInstance("UIStroke", {
+		Color = Color3.new(1, 1, 1),
+		Transparency = 0.68,
+		Thickness = 1,
+		ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+	}, card)
 end
 
 ---Build a row with a title and a wrapped subtitle on the left; controls go on the right.
@@ -4603,7 +4559,225 @@ function CompLarper.updateInfo(delta)
 	end
 end
 
----Apply the transparency setting and animate the backdrop while the window is open.
+---Pick a blossom pink for a bloom or petal from the current accent.
+---@param tone number
+---@return Color3
+function CompLarper.blossomColor(tone)
+	return COLORS.accent:Lerp(Color3.new(1, 1, 1), 0.55 + tone * 0.35)
+end
+
+---Draw a line as a rotated bar centered between its two ends.
+---@param parent GuiObject
+---@param x1 number
+---@param y1 number
+---@param x2 number
+---@param y2 number
+---@param thickness number
+---@param color Color3
+function CompLarper.addBar(parent, x1, y1, x2, y2, thickness, color)
+	local dx, dy = x2 - x1, y2 - y1
+	newInstance("Frame", {
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromOffset((x1 + x2) / 2, (y1 + y2) / 2),
+		Size = UDim2.fromOffset(math.sqrt(dx * dx + dy * dy) + 1, thickness),
+		Rotation = math.deg(math.atan2(dy, dx)),
+		BackgroundColor3 = color,
+		BorderSizePixel = 0,
+		ZIndex = 0,
+	}, parent)
+end
+
+---Grow a branch recursively and drop blossom clusters near the tips.
+---@param tree table
+---@param rng Random
+---@param x number
+---@param y number
+---@param angle number
+---@param length number
+---@param thickness number
+---@param depth number
+function CompLarper.growBranch(tree, rng, x, y, angle, length, thickness, depth)
+	local x2 = x + math.cos(angle) * length
+	local y2 = y + math.sin(angle) * length
+	CompLarper.addBar(tree.frame, x, y, x2, y2, thickness, tree.bark)
+
+	if depth <= 1 then
+		for _ = 1, 2 do
+			local size = (16 + rng:NextNumber() * 18) * tree.scale
+			local tone = rng:NextNumber()
+			local bloom = newInstance("Frame", {
+				AnchorPoint = Vector2.new(0.5, 0.5),
+				Position = UDim2.fromOffset(
+					x2 + (rng:NextNumber() - 0.5) * 30 * tree.scale,
+					y2 + (rng:NextNumber() - 0.5) * 24 * tree.scale
+				),
+				Size = UDim2.fromOffset(size, size),
+				BackgroundColor3 = CompLarper.blossomColor(tone),
+				BackgroundTransparency = 0.08 + rng:NextNumber() * 0.2,
+				BorderSizePixel = 0,
+				ZIndex = 0,
+			}, tree.frame)
+			corner(bloom, size)
+			table.insert(UI.blooms, { frame = bloom, tone = tone })
+		end
+	end
+
+	if depth == 0 then
+		return
+	end
+
+	local count = depth > 2 and 2 or 3
+	for index = 1, count do
+		local spread = (index - (count + 1) / 2) * 0.5 + (rng:NextNumber() - 0.5) * 0.35
+		local childLength = length * (0.7 + rng:NextNumber() * 0.12)
+		CompLarper.growBranch(tree, rng, x2, y2, angle + spread, childLength, math.max(thickness * 0.68, 2), depth - 1)
+	end
+end
+
+---Plant one blossom tree at the bottom of the backdrop.
+---@param parent GuiObject
+---@param xScale number
+---@param scale number
+---@param haze number How far the bark fades toward the theme, for distant trees.
+---@param seed number
+function CompLarper.buildTree(parent, xScale, scale, haze, seed)
+	local width, height = 340 * scale, 420 * scale
+	local frame = newInstance("Frame", {
+		AnchorPoint = Vector2.new(0.5, 1),
+		Position = UDim2.new(xScale, 0, 1.04, 0),
+		Size = UDim2.fromOffset(width, height),
+		BackgroundTransparency = 1,
+		ZIndex = 0,
+	}, parent)
+
+	local rng = Random.new(seed)
+	local tree = {
+		frame = frame,
+		scale = scale,
+		bark = Color3.fromRGB(58, 34, 48):Lerp(COLORS.accentDark, haze),
+	}
+	local lean = (rng:NextNumber() - 0.5) * 0.2
+	CompLarper.growBranch(tree, rng, width / 2, height, -math.pi / 2 + lean, 120 * scale, 14 * scale, 3)
+	table.insert(UI.trees, { frame = frame, phase = seed })
+end
+
+---Build the blossom scene: stars, sun, hills, mist, trees and falling petals.
+---@param parent GuiObject
+function CompLarper.buildScene(parent)
+	UI.blooms, UI.trees, UI.stars, UI.mist, UI.hills = {}, {}, {}, {}, {}
+	table.clear(particles)
+
+	for _ = 1, 36 do
+		local size = math.random(2, 3)
+		local star = newInstance("Frame", {
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.fromScale(math.random(), math.random() * 0.4),
+			Size = UDim2.fromOffset(size, size),
+			BackgroundColor3 = Color3.fromRGB(255, 250, 244),
+			BackgroundTransparency = 0.6,
+			BorderSizePixel = 0,
+			ZIndex = 0,
+		}, parent)
+		corner(star, 3)
+		table.insert(UI.stars, { frame = star, phase = math.random() * 6 })
+	end
+
+	-- Sun: soft rings around a bright disc.
+	for index = 4, 0, -1 do
+		local size = 76 + index * 40
+		local ring = newInstance("Frame", {
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.fromScale(0.62, 0.36),
+			Size = UDim2.fromOffset(size, size),
+			BackgroundColor3 = Color3.fromRGB(255, 250, 240),
+			BackgroundTransparency = index == 0 and 0.05 or 0.93,
+			BorderSizePixel = 0,
+			ZIndex = 0,
+		}, parent)
+		corner(ring, size)
+	end
+
+	for index = 1, 2 do
+		local hill = newInstance("Frame", {
+			AnchorPoint = Vector2.new(0.5, 0),
+			Position = UDim2.fromScale(index == 1 and 0.3 or 0.72, 0.74 + index * 0.07),
+			Size = UDim2.fromScale(1.1, 0.9),
+			BackgroundTransparency = 0.35,
+			BorderSizePixel = 0,
+			ZIndex = 0,
+		}, parent)
+		corner(hill, 1000)
+		table.insert(UI.hills, { frame = hill, mix = 0.45 + index * 0.2 })
+	end
+
+	for index = 1, 3 do
+		local mist = newInstance("Frame", {
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Size = UDim2.fromOffset(320, 16),
+			BackgroundColor3 = Color3.new(1, 1, 1),
+			BackgroundTransparency = 0.88,
+			BorderSizePixel = 0,
+			ZIndex = 0,
+		}, parent)
+		corner(mist, 8)
+		table.insert(UI.mist, { frame = mist, x = index * 0.35, y = 0.52 + index * 0.1, speed = 0.01 + index * 0.004 })
+	end
+
+	CompLarper.buildTree(parent, 0.74, 0.62, 0.55, 11)
+	CompLarper.buildTree(parent, 0.14, 1.2, 0.2, 5)
+	CompLarper.buildTree(parent, 0.96, 1.05, 0.2, 23)
+
+	for _ = 1, 34 do
+		local tone = math.random()
+		local width = math.random(7, 13)
+		local petal = newInstance("Frame", {
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Size = UDim2.fromOffset(width, math.ceil(width * 0.62)),
+			BackgroundColor3 = CompLarper.blossomColor(tone),
+			BackgroundTransparency = 0.1 + math.random() * 0.4,
+			BorderSizePixel = 0,
+			ZIndex = 0,
+		}, parent)
+		corner(petal, width)
+		table.insert(particles, {
+			frame = petal,
+			tone = tone,
+			x = math.random(),
+			y = math.random(),
+			speed = 0.03 + math.random() * 0.06,
+			phase = math.random() * 6,
+			spin = math.random(20, 90),
+		})
+	end
+end
+
+---Recolor the sky, hills, blooms and petals from the current accent theme.
+function CompLarper.recolorScene()
+	local accent, dark = COLORS.accent, COLORS.accentDark
+	local white = Color3.new(1, 1, 1)
+	UI.sceneAccent = accent
+
+	backdropGradient.Rotation = 90
+	backdropGradient.Color = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, dark:Lerp(white, 0.45):Lerp(accent, 0.25)),
+		ColorSequenceKeypoint.new(0.6, accent:Lerp(white, 0.55)),
+		ColorSequenceKeypoint.new(1, accent:Lerp(dark, 0.3)),
+	})
+
+	for _, hill in ipairs(UI.hills) do
+		hill.frame.BackgroundColor3 = dark:Lerp(accent, hill.mix)
+	end
+
+	for _, bloom in ipairs(UI.blooms) do
+		bloom.frame.BackgroundColor3 = CompLarper.blossomColor(bloom.tone)
+	end
+
+	for _, petal in ipairs(particles) do
+		petal.frame.BackgroundColor3 = CompLarper.blossomColor(petal.tone)
+	end
+end
+
+---Apply the card frost and animate the blossom scene while the window is open.
 ---@param delta number
 function CompLarper.updateBackground(delta)
 	if not backdrop or not window then
@@ -4613,11 +4787,16 @@ function CompLarper.updateBackground(delta)
 	local alpha = Settings.uiTransparency
 	if alpha ~= lastTransparency then
 		lastTransparency = alpha
-		backdrop.BackgroundTransparency = alpha
 		for _, card in ipairs(glass) do
 			card.BackgroundTransparency = math.clamp(alpha + 0.15, 0, 0.95)
 		end
 	end
+
+	if UI.sceneAccent ~= COLORS.accent then
+		CompLarper.recolorScene()
+	end
+
+	UI.bgTint.BackgroundTransparency = 1 - Settings.bgDim
 
 	local animate = Settings.animatedBg and window.Visible
 	backdropFx.Visible = animate
@@ -4626,22 +4805,37 @@ function CompLarper.updateBackground(delta)
 	end
 
 	local now = os.clock()
-	backdropGradient.Rotation = (now * 10) % 360
-
-	for _, blob in ipairs(blobs) do
-		local x = 0.5 + math.sin(now * blob.speed + blob.phase) * 0.42
-		local y = 0.5 + math.cos(now * blob.speed * 0.8 + blob.phase) * 0.38
-		blob.frame.Position = UDim2.fromScale(x, y)
+	for _, tree in ipairs(UI.trees) do
+		tree.frame.Rotation = math.sin(now * 0.7 + tree.phase) * 1.1
 	end
 
-	for _, particle in ipairs(particles) do
-		particle.y -= delta * particle.speed
-		if particle.y < -0.05 then
-			particle.y = 1.05
-			particle.x = math.random()
+	for _, star in ipairs(UI.stars) do
+		star.frame.BackgroundTransparency = 0.35 + 0.55 * (0.5 + 0.5 * math.sin(now * 1.3 + star.phase))
+	end
+
+	for _, mist in ipairs(UI.mist) do
+		mist.x += delta * mist.speed
+		if mist.x > 1.3 then
+			mist.x = -0.3
 		end
 
-		particle.frame.Position = UDim2.fromScale(particle.x + math.sin(now + particle.phase) * 0.01, particle.y)
+		mist.frame.Position = UDim2.fromScale(mist.x, mist.y)
+	end
+
+	for _, petal in ipairs(particles) do
+		petal.y += delta * petal.speed
+		petal.x += delta * (math.sin(now * 0.9 + petal.phase) * 0.03 - 0.01)
+		if petal.y > 1.05 then
+			petal.y = -0.05
+			petal.x = math.random()
+		end
+
+		if petal.x < -0.05 then
+			petal.x = 1.05
+		end
+
+		petal.frame.Position = UDim2.fromScale(petal.x, petal.y)
+		petal.frame.Rotation = (now * petal.spin + petal.phase * 57) % 360
 	end
 end
 
@@ -4772,15 +4966,9 @@ function CompLarper.autoLoad()
 	UI.snapshot = settingsSnapshot()
 end
 
----Update the status HUD, menu scale and accent theme.
+---Apply the menu scale and accent theme.
 ---@param delta number
 function CompLarper.updateHud(delta)
-	CompLarper.updateHome(delta)
-
-	if UI.refreshFavorites and UI.favApplied ~= Settings.favorites then
-		UI.refreshFavorites()
-	end
-
 	if UI.scale and UI.lastScale ~= Settings.uiScale then
 		UI.lastScale = Settings.uiScale
 		if UI.open then
@@ -4790,44 +4978,6 @@ function CompLarper.updateHud(delta)
 
 	if UI.theme ~= Settings.uiTheme then
 		applyTheme(Settings.uiTheme)
-	end
-
-	if not UI.hud then
-		return
-	end
-
-	UI.hud.Visible = Settings.hud == true
-	if not UI.hud.Visible then
-		return
-	end
-
-	UI.hudFrames += 1
-	UI.hudAccumulator += delta
-	if UI.hudAccumulator < 0.5 then
-		return
-	end
-
-	local fps = math.floor(UI.hudFrames / UI.hudAccumulator + 0.5)
-	UI.hudFrames = 0
-	UI.hudAccumulator = 0
-
-	local ping = math.floor(getPing() + 0.5)
-	local pingColor = ping < 80 and COLORS.good or (ping < 150 and COLORS.warn or COLORS.bad)
-	UI.hudHeader.Text = string.format(
-		'<font color="#%s"><b>COMP LARPER</b></font>  %d fps  <font color="#%s">%d ms</font>',
-		COLORS.accent:ToHex(),
-		fps,
-		pingColor:ToHex(),
-		ping
-	)
-
-	local dot = string.format('<font color="#%s">•</font> ', COLORS.accent:ToHex())
-	for index, bind in ipairs(TOGGLE_BINDS) do
-		local line = UI.hudLines[index]
-		if line then
-			line.Visible = Settings[bind.setting] == true
-			line.Text = dot .. bind.title
-		end
 	end
 end
 
@@ -4917,7 +5067,6 @@ function CompLarper.disableAll()
 		Settings[bind.setting] = false
 	end
 	Settings.uppercutMacro = false
-	Settings.esp = false
 
 	for _, refresh in pairs(uiRefreshers) do
 		pcall(refresh, true)
@@ -4957,54 +5106,7 @@ function CompLarper.resetSettings()
 	notify("Settings reset to defaults", "good")
 end
 
----Draw a highlight on every other player, tinted green when they are whitelisted.
-function CompLarper.updateEsp()
-	if not Settings.esp then
-		for player, highlight in pairs(espObjects) do
-			highlight:Destroy()
-			espObjects[player] = nil
-		end
-		return
-	end
-
-	for _, player in ipairs(playersService:GetPlayers()) do
-		local character = player.Character
-		if player == localPlayer or not character then
-			continue
-		end
-
-		local highlight = espObjects[player]
-		if not highlight or highlight.Adornee ~= character then
-			if highlight then
-				highlight:Destroy()
-			end
-
-			highlight = newInstance("Highlight", {
-				Adornee = character,
-				FillTransparency = 0.78,
-				OutlineTransparency = 0.1,
-				DepthMode = Enum.HighlightDepthMode.AlwaysOnTop,
-			}, holder)
-			espObjects[player] = highlight
-		end
-
-		local color = isIgnored(character) and COLORS.good or COLORS.accent
-		highlight.FillColor = color
-		highlight.OutlineColor = color
-	end
-end
-
----Remove the esp highlight of a player who left.
----@param player Player
-local function removeEsp(player)
-	local highlight = espObjects[player]
-	if highlight then
-		highlight:Destroy()
-		espObjects[player] = nil
-	end
-end
-
----Build the Timing, Visuals, Whitelist, Misc and Debug pages.
+---Build the Timing and Whitelist pages.
 ---@param content Frame
 ---@param sidebar Frame
 local function buildSecondaryPages(content, sidebar)
@@ -5037,28 +5139,6 @@ local function buildSecondaryPages(content, sidebar)
 	end)
 	addTextCard(timingPage, "Timing", "Timing Logger", CompLarper.timingLogText)
 	addTextCard(timingPage, "Timing", "Animation Timings", CompLarper.timingText)
-
-	-- Visuals.
-	local visualsPage = addPage("Visuals", 4, content, sidebar)
-	local interface = addSection(visualsPage, "Interface")
-	addCycle(interface, "Accent Theme", "Recolors the whole menu. Right click any control to reset it", "uiTheme", UI.themeNames)
-	addSwitch(interface, "Animated Background", "Plays the sunset clip behind the menu (needs CompLarper/bg sheets)", "bgAnimated")
-	addSlider(interface, "Background Dim", "Darker is easier to read, lighter shows more of the clip", "bgDim", 0.2, 0.85, 0.05)
-	addKeybind(interface, "Menu Key", "Backspace restores RightShift", "keyMenu")
-	addSlider(interface, "Transparency", "0 is solid, higher shows more of the game behind the menu", "uiTransparency", 0, 0.9, 0.05)
-	addSlider(interface, "Menu Scale", "Shrink or grow the whole window", "uiScale", 0.7, 1.4, 0.05, "x")
-	addSwitch(interface, "Animated Background", "Drifting gradient, orbs and particles behind the menu", "animatedBg")
-	addSwitch(interface, "Toasts", "Slide-in notices for toggles, presets and learning", "toasts")
-	addSwitch(interface, "Status HUD", "FPS, ping and the list of features that are on", "hud")
-	addAction(interface, "Reset Window", "Center the window and restore its size", "Reset", CompLarper.resetWindow)
-
-	local players = addSection(visualsPage, "Players")
-	addSwitch(players, "ESP", "Highlight every player, whitelisted ones show green", "esp")
-
-	local world = addSection(visualsPage, "World")
-	addSwitch(world, "Custom FOV", "Override field of view", "fovEnabled")
-	addSlider(world, "Field of View", "Degrees", "fov", 40, 120, 1, "°")
-	addSwitch(world, "No Shadows", "Turn global shadows off", "noShadows")
 
 	-- Whitelist.
 	local whitelistPage = addPage("Whitelist", 5, content, sidebar)
@@ -5102,484 +5182,6 @@ local function buildSecondaryPages(content, sidebar)
 		task.delay(0.3, refreshWhitelist)
 	end)
 
-	-- Misc.
-	local miscPage = addPage("Misc", 6, content, sidebar)
-	local presets = addSection(miscPage, "Presets")
-	addCycle(presets, "Slot", "Preset slot", "presetSlot", { "Slot 1", "Slot 2", "Slot 3" })
-	addAction(presets, "Save", "Store current settings", "Save", CompLarper.savePreset)
-	addAction(presets, "Load", "Restore saved settings", "Load", CompLarper.loadPreset)
-	addAction(presets, "Copy Config", "Copy the current settings as json", "Copy", function()
-		if setclipboard then
-			setclipboard(encodeSettings())
-			notify("Config copied to clipboard", "good")
-		else
-			notify("No clipboard access", "bad")
-		end
-	end)
-	addSwitch(presets, "Auto-Save", "Keep settings between sessions, restored on launch", "autoSave")
-	addInfo(presets, "Status", function()
-		return presetStatus
-	end)
-
-	local safety = addSection(miscPage, "Safety")
-	addKeybind(safety, "Panic Key", "Turns every feature off and hides the menu", "keyPanic")
-	addAction(safety, "Disable All", "Turn every combat feature off at once", "Disable", CompLarper.disableAll)
-
-	local data = addSection(miscPage, "Data")
-	addAction(data, "Reset Learned", "Clears timings, moves and learned animations", "Reset", function()
-		table.clear(moveData)
-		table.clear(learned.barrage)
-		table.clear(learned.shove)
-		table.clear(learned.uppercut)
-		table.clear(learned.back)
-		table.clear(learned.front)
-		table.clear(learned.left)
-		table.clear(learned.right)
-		table.clear(learned.m1)
-		table.clear(dashSpeeds)
-		notify("Learned data cleared", "dim")
-	end, true)
-	addAction(data, "Reset Settings", "Restore every setting to its default", "Reset", CompLarper.resetSettings, true)
-	addAction(data, "Unload", "Remove CompLarper", "Unload", function()
-		CompLarper.detach()
-	end, true)
-
-	-- Debug.
-	local debugPage = addPage("Debug", 7, content, sidebar)
-	local tools = addSection(debugPage, "Tools")
-	addInfo(tools, "Input remote", function()
-		return getRemote() and "found" or "MISSING"
-	end)
-	addAction(tools, "Test M1", "Fire one M1", "Test", function()
-		clickM1("test")
-	end)
-	addAction(tools, "Test Block", "Hold F briefly", "Test", function()
-		pressBlock(0.5)
-	end)
-	addAction(tools, "Clear Log", "Empty the log", "Clear", function()
-		table.clear(logLines)
-	end)
-	addSwitch(tools, "Console Log", "Also print to the console", "debugConsole")
-	addTextCard(debugPage, "Debug", "Log", function()
-		return #logLines > 0 and table.concat(logLines, "\n", math.max(#logLines - 24, 1), #logLines) or "Nothing logged yet"
-	end)
-end
-
----Rebuild the character preview from the live character.
-function CompLarper.refreshPreview()
-	local viewport = UI.preview
-	if not viewport or not viewport.Parent then
-		return
-	end
-
-	if UI.previewModel then
-		UI.previewModel:Destroy()
-		UI.previewModel = nil
-	end
-
-	local character = localPlayer.Character
-	if not character then
-		return
-	end
-
-	-- Some games lock their characters from cloning; open it for the copy only.
-	local archivable = character.Archivable
-	character.Archivable = true
-	local ok, clone = pcall(function()
-		return character:Clone()
-	end)
-	character.Archivable = archivable
-	if not ok or not clone then
-		return
-	end
-
-	for _, descendant in ipairs(clone:GetDescendants()) do
-		if descendant:IsA("BaseScript") or descendant:IsA("Humanoid") or descendant:IsA("Sound") then
-			descendant:Destroy()
-		elseif descendant:IsA("BasePart") then
-			descendant.Anchored = true
-		end
-	end
-
-	local root = clone:FindFirstChild("HumanoidRootPart")
-	if root and not clone.PrimaryPart then
-		clone.PrimaryPart = root
-	end
-
-	clone.Parent = viewport
-	clone:PivotTo(CFrame.new())
-	UI.previewModel = clone
-
-	-- Characters face -Z, so the camera sits on that side.
-	local boxCFrame, size = clone:GetBoundingBox()
-	local height = math.max(size.Y, 4)
-	UI.previewCamera.CFrame = CFrame.lookAt(boxCFrame.Position + Vector3.new(0, height * 0.05, -height * 1.6), boxCFrame.Position)
-end
-
----Spin the preview and refresh the live Home values.
----@param delta number
-function CompLarper.updateHome(delta)
-	if activeTab ~= "Home" or not UI.open or not UI.homeReady then
-		return
-	end
-
-	if Settings.spinModel and UI.previewModel and UI.previewModel.Parent then
-		UI.angle = (UI.angle + delta * 0.9) % (math.pi * 2)
-		UI.previewModel:PivotTo(CFrame.Angles(0, UI.angle, 0))
-	end
-
-	UI.homeTick += delta
-	if UI.homeTick < 0.2 then
-		return
-	end
-
-	UI.homeTick = 0
-	for _, updater in ipairs(UI.homeUpdaters) do
-		pcall(updater)
-	end
-end
-
----Format seconds as m:ss or h:mm:ss.
----@param seconds number
----@return string
-local function formatTime(seconds)
-	seconds = math.floor(seconds)
-	if seconds >= 3600 then
-		return string.format("%d:%02d:%02d", seconds // 3600, seconds % 3600 // 60, seconds % 60)
-	end
-
-	return string.format("%d:%02d", seconds // 60, seconds % 60)
-end
-
----Build the Home page: character, quick toggles, session stats and favorites.
----@param content Frame
----@param sidebar Frame
-local function buildHomePage(content, sidebar)
-	local homePage = addPage("Home", 0, content, sidebar)
-
-	-- Character card.
-	local profile = addSection(homePage, "Character")
-	local card = newInstance("Frame", {
-		Size = UDim2.new(1, 0, 0, 172),
-		BackgroundTransparency = 1,
-		LayoutOrder = nextOrder(profile),
-	}, profile)
-	table.insert(UI.sectionOf[profile].rows, { row = card, text = "character profile health server ping" })
-
-	local viewport = newInstance("ViewportFrame", {
-		Position = UDim2.fromOffset(12, 10),
-		Size = UDim2.fromOffset(132, 152),
-		BackgroundColor3 = COLORS.ink,
-		BackgroundTransparency = 0.3,
-		BorderSizePixel = 0,
-		Ambient = Color3.fromRGB(150, 150, 165),
-		LightColor = Color3.new(1, 1, 1),
-		LightDirection = Vector3.new(-0.3, -0.5, 1),
-	}, card)
-	corner(viewport, 10)
-	outline(viewport, 0.8)
-	UI.preview = viewport
-	UI.previewCamera = newInstance("Camera", { FieldOfView = 40 }, viewport)
-	viewport.CurrentCamera = UI.previewCamera
-
-	local info = newInstance("Frame", {
-		Position = UDim2.fromOffset(156, 10),
-		Size = UDim2.new(1, -168, 1, -20),
-		BackgroundTransparency = 1,
-	}, card)
-	newInstance("TextLabel", {
-		Size = UDim2.new(1, 0, 0, 20),
-		BackgroundTransparency = 1,
-		Text = localPlayer.DisplayName,
-		TextColor3 = COLORS.text,
-		TextXAlignment = Enum.TextXAlignment.Left,
-		TextTruncate = Enum.TextTruncate.AtEnd,
-		Font = Enum.Font.GothamBold,
-		TextSize = 16,
-	}, info)
-	newInstance("TextLabel", {
-		Position = UDim2.fromOffset(0, 22),
-		Size = UDim2.new(1, 0, 0, 14),
-		BackgroundTransparency = 1,
-		Text = string.format("@%s  •  %d days old", localPlayer.Name, localPlayer.AccountAge),
-		TextColor3 = COLORS.dim,
-		TextXAlignment = Enum.TextXAlignment.Left,
-		TextTruncate = Enum.TextTruncate.AtEnd,
-		Font = Enum.Font.Gotham,
-		TextSize = 11,
-	}, info)
-
-	local healthLabel = newInstance("TextLabel", {
-		Position = UDim2.fromOffset(0, 50),
-		Size = UDim2.new(1, 0, 0, 14),
-		BackgroundTransparency = 1,
-		Text = "Health",
-		TextColor3 = COLORS.text,
-		TextXAlignment = Enum.TextXAlignment.Left,
-		Font = Enum.Font.GothamMedium,
-		TextSize = 11,
-	}, info)
-	local healthTrack = newInstance("Frame", {
-		Position = UDim2.fromOffset(0, 68),
-		Size = UDim2.new(1, 0, 0, 6),
-		BackgroundColor3 = COLORS.off,
-		BorderSizePixel = 0,
-	}, info)
-	corner(healthTrack, 3)
-	local healthFill = newInstance("Frame", {
-		Size = UDim2.fromScale(1, 1),
-		BackgroundColor3 = COLORS.good,
-		BorderSizePixel = 0,
-	}, healthTrack)
-	corner(healthFill, 3)
-
-	local serverLabel = newInstance("TextLabel", {
-		Position = UDim2.fromOffset(0, 88),
-		Size = UDim2.new(1, 0, 0, 14),
-		BackgroundTransparency = 1,
-		Text = "",
-		TextColor3 = COLORS.dim,
-		TextXAlignment = Enum.TextXAlignment.Left,
-		Font = Enum.Font.Gotham,
-		TextSize = 11,
-	}, info)
-	local pingLabel = newInstance("TextLabel", {
-		Position = UDim2.fromOffset(0, 104),
-		Size = UDim2.new(1, 0, 0, 14),
-		BackgroundTransparency = 1,
-		Text = "",
-		TextColor3 = COLORS.dim,
-		TextXAlignment = Enum.TextXAlignment.Left,
-		Font = Enum.Font.Gotham,
-		TextSize = 11,
-	}, info)
-
-	local refreshButton = newInstance("TextButton", {
-		AnchorPoint = Vector2.new(0, 1),
-		Position = UDim2.fromScale(0, 1),
-		Size = UDim2.fromOffset(104, 24),
-		Text = "Refresh model",
-		TextColor3 = COLORS.ink,
-		Font = Enum.Font.GothamBold,
-		TextSize = 11,
-		AutoButtonColor = false,
-	}, info)
-	themeBind(refreshButton, "BackgroundColor3")
-	corner(refreshButton, 6)
-	hover(refreshButton, function()
-		return COLORS.accent
-	end, 0.18)
-	connect(refreshButton.MouseButton1Click, function()
-		CompLarper.refreshPreview()
-		notify("Preview refreshed", "dim")
-	end)
-
-	table.insert(UI.homeUpdaters, function()
-		local character = localPlayer.Character
-		local humanoid = character and character:FindFirstChildOfClass("Humanoid")
-		local health = humanoid and humanoid.Health or 0
-		local maxHealth = humanoid and humanoid.MaxHealth or 100
-		local alpha = math.clamp(health / math.max(maxHealth, 1), 0, 1)
-
-		healthLabel.Text = string.format("Health   %d / %d", math.floor(health + 0.5), math.floor(maxHealth + 0.5))
-		tween(healthFill, {
-			Size = UDim2.fromScale(alpha, 1),
-			BackgroundColor3 = alpha > 0.5 and COLORS.good or (alpha > 0.25 and COLORS.warn or COLORS.bad),
-		}, QUICK)
-		serverLabel.Text = string.format("Players   %d / %d", #playersService:GetPlayers(), playersService.MaxPlayers)
-		pingLabel.Text = string.format("Ping   %d ms", math.floor(getPing() + 0.5))
-	end)
-
-	addSwitch(profile, "Spin Preview", "Slowly rotate your character", "spinModel")
-
-	-- Quick toggles: one tap per combat feature.
-	local quick = addSection(homePage, "Quick Toggles")
-	local grid = newInstance("Frame", {
-		Size = UDim2.new(1, 0, 0, 0),
-		AutomaticSize = Enum.AutomaticSize.Y,
-		BackgroundTransparency = 1,
-		LayoutOrder = nextOrder(quick),
-	}, quick)
-	newInstance("UIPadding", {
-		PaddingTop = UDim.new(0, 4),
-		PaddingBottom = UDim.new(0, 10),
-		PaddingLeft = UDim.new(0, 12),
-		PaddingRight = UDim.new(0, 12),
-	}, grid)
-	newInstance("UIGridLayout", {
-		CellSize = UDim2.new(0.5, -3, 0, 28),
-		CellPadding = UDim2.fromOffset(6, 6),
-		SortOrder = Enum.SortOrder.LayoutOrder,
-	}, grid)
-
-	local titles = {}
-	for index, bind in ipairs(TOGGLE_BINDS) do
-		table.insert(titles, bind.title:lower())
-
-		local chip = newInstance("TextButton", {
-			Text = bind.title,
-			Font = Enum.Font.GothamMedium,
-			TextSize = 11,
-			AutoButtonColor = false,
-			BackgroundColor3 = COLORS.off,
-			TextColor3 = COLORS.dim,
-			LayoutOrder = index,
-		}, grid)
-		corner(chip, 7)
-
-		local function restColor()
-			return Settings[bind.setting] == true and COLORS.accent or COLORS.off
-		end
-
-		local lastOn = nil
-		local function paint()
-			local on = Settings[bind.setting] == true
-			if on == lastOn then
-				return
-			end
-
-			lastOn = on
-			tween(chip, { BackgroundColor3 = restColor(), TextColor3 = on and COLORS.ink or COLORS.dim }, QUICK)
-		end
-
-		paint()
-		hover(chip, restColor, 0.1)
-		table.insert(UI.homeUpdaters, paint)
-		connect(chip.MouseButton1Click, function()
-			Settings[bind.setting] = not Settings[bind.setting]
-			local refresh = uiRefreshers[bind.setting]
-			if refresh then
-				refresh(true)
-			end
-
-			paint()
-			notify(bind.title .. (Settings[bind.setting] and " enabled" or " disabled"), Settings[bind.setting] and "good" or "dim")
-		end)
-	end
-	table.insert(UI.sectionOf[quick].rows, { row = grid, text = "quick toggles " .. table.concat(titles, " ") })
-	addAction(quick, "Disable All", "Turn every combat feature off", "Disable", CompLarper.disableAll)
-
-	-- Session stats, fed by counters in the combat code.
-	local session = addSection(homePage, "Session")
-	local stats = CompLarper.stats
-	addInfo(session, "Time", function()
-		return formatTime(os.clock() - stats.startedAt)
-	end)
-	addInfo(session, "Blocks pressed", function()
-		return tostring(stats.blocks)
-	end)
-	addInfo(session, "M1s sent", function()
-		return tostring(stats.m1s)
-	end)
-	addInfo(session, "Punishes sent", function()
-		return tostring(stats.punishes)
-	end)
-	addInfo(session, "Hits taken", function()
-		return string.format("%d  (%d dmg)", stats.hits, math.floor(stats.damage + 0.5))
-	end)
-	addAction(session, "Reset Stats", "Zero every counter and the timer", "Reset", function()
-		stats.startedAt = os.clock()
-		stats.blocks, stats.m1s, stats.punishes, stats.cancels, stats.stops, stats.hits, stats.damage = 0, 0, 0, 0, 0, 0, 0
-		notify("Session stats reset", "dim")
-	end, true)
-
-	-- Favorites: any setting pinned with the diamond next to its title.
-	local favorites = addSection(homePage, "Favorites")
-	UI.refreshFavorites = function()
-		UI.favApplied = Settings.favorites
-		for _, child in ipairs(favorites:GetChildren()) do
-			if child:IsA("GuiObject") and child.LayoutOrder > 1 then
-				child:Destroy()
-			end
-		end
-		orders[favorites] = 1
-
-		local added = false
-		for key in Settings.favorites:gmatch("[^,]+") do
-			local maker = UI.makers[key]
-			if maker then
-				maker(favorites)
-				added = true
-			end
-		end
-
-		if not added then
-			createRow(favorites, "Nothing pinned yet", "Click the diamond next to any setting to pin it here")
-		end
-
-		refreshSection(UI.sectionOf[favorites])
-	end
-	UI.refreshFavorites()
-
-	connect(localPlayer.CharacterAdded, function()
-		task.delay(1.5, CompLarper.refreshPreview)
-	end)
-
-	UI.homeReady = true
-	CompLarper.refreshPreview()
-end
-
----Build the whole CompLarper window.
----Load the sunset sprite sheets from the workspace folder, if they are there.
----@return boolean
-function CompLarper.loadBackground()
-	UI.bgReady = false
-	if not (getcustomasset and isfile) then
-		return false
-	end
-
-	for index = 1, 2 do
-		local path = string.format("CompLarper/bg/sheet%d.jpg", index)
-		if not isfile(path) then
-			log("background sheets not found in CompLarper/bg")
-			return false
-		end
-
-		local ok, asset = pcall(getcustomasset, path)
-		if not ok or not asset then
-			return false
-		end
-
-		UI.bgImages[index].Image = asset
-	end
-
-	UI.bgReady = true
-	UI.bgFrame = 1
-	UI.bgAt = 0
-	return true
-end
-
----Flip to the next background frame six times a second while the menu is open.
-function CompLarper.updateBackground()
-	if not UI.bgImages or not UI.bgTint then
-		return
-	end
-
-	UI.bgTint.BackgroundTransparency = 1 - Settings.bgDim
-
-	local show = Settings.bgAnimated and UI.bgReady and UI.open
-	if not show then
-		for _, image in ipairs(UI.bgImages) do
-			image.Visible = false
-		end
-
-		return
-	end
-
-	local now = os.clock()
-	if now - UI.bgAt < 1 / 6 then
-		return
-	end
-
-	UI.bgAt = now
-	UI.bgFrame = UI.bgFrame % 48 + 1
-
-	local first = UI.bgFrame <= 28
-	local slot = first and UI.bgFrame - 1 or UI.bgFrame - 29
-	local image = UI.bgImages[first and 1 or 2]
-	image.ImageRectOffset = Vector2.new((slot % 4) * 256, math.floor(slot / 4) * 144)
-	image.Visible = true
-	UI.bgImages[first and 2 or 1].Visible = false
 end
 
 ---Build the island bar that shows while the menu is closed.
@@ -5766,6 +5368,7 @@ function CompLarper.updateIsland()
 	end
 end
 
+---Build the whole CompLarper window.
 function CompLarper.buildGui()
 	setThemeColors(Settings.uiTheme)
 
@@ -5781,9 +5384,9 @@ function CompLarper.buildGui()
 	CompLarper.buildIsland()
 
 	local viewport = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize or Vector2.new(1280, 720)
-	local width = math.clamp(viewport.X - 24, 320, 600)
-	local height = math.clamp(viewport.Y - 60, 260, 420)
-	local sideWidth = width >= 480 and 118 or 84
+	local width = math.clamp(viewport.X - 24, 320, 860)
+	local height = math.clamp(viewport.Y - 60, 260, 560)
+	local sideWidth = width >= 560 and 140 or (width >= 480 and 118 or 84)
 
 	window = newInstance("Frame", {
 		Name = "Window",
@@ -5814,90 +5417,34 @@ function CompLarper.buildGui()
 		}, window), 12 + pad)
 	end
 
-	-- Glass backdrop: a slow gradient with orbs and particles drifting behind everything.
+	-- Blossom backdrop: sky gradient, stars, sun, hills, trees and falling petals.
 	backdrop = newInstance("Frame", {
 		Name = "Backdrop",
 		Size = UDim2.fromScale(1, 1),
 		BackgroundColor3 = Color3.new(1, 1, 1),
-		BackgroundTransparency = Settings.uiTransparency,
+		BackgroundTransparency = 0,
 		BorderSizePixel = 0,
 		ClipsDescendants = true,
 		ZIndex = 0,
 	}, window)
 	corner(backdrop, 12)
-	backdropGradient = newInstance("UIGradient", {
-		Color = ColorSequence.new({
-			ColorSequenceKeypoint.new(0, Color3.fromRGB(20, 10, 48)),
-			ColorSequenceKeypoint.new(0.5, Color3.fromRGB(60, 24, 90)),
-			ColorSequenceKeypoint.new(1, Color3.fromRGB(110, 40, 90)),
-		}),
-	}, backdrop)
-	-- Animated background: two sprite sheets flipped like a flipbook.
-	UI.bgImages = {}
-	for index = 1, 2 do
-		UI.bgImages[index] = newInstance("ImageLabel", {
-			Name = "Background" .. index,
-			Size = UDim2.fromScale(1, 1),
-			BackgroundTransparency = 1,
-			ScaleType = Enum.ScaleType.Crop,
-			ImageRectSize = Vector2.new(256, 144),
-			Visible = false,
-			ZIndex = 0,
-		}, backdrop)
-	end
-
-	UI.bgTint = newInstance("Frame", {
-		Size = UDim2.fromScale(1, 1),
-		BackgroundColor3 = Color3.fromRGB(14, 8, 34),
-		BackgroundTransparency = 1 - Settings.bgDim,
-		BorderSizePixel = 0,
-		ZIndex = 0,
-	}, backdrop)
-	CompLarper.loadBackground()
-
+	backdropGradient = newInstance("UIGradient", { Rotation = 90 }, backdrop)
 	backdropFx = newInstance("Frame", {
 		Size = UDim2.fromScale(1, 1),
 		BackgroundTransparency = 1,
 		ZIndex = 0,
 	}, backdrop)
+	CompLarper.buildScene(backdropFx)
 
-	local orbColors = { COLORS.accent, Color3.fromRGB(150, 110, 255), Color3.fromRGB(80, 160, 255) }
-	for index, color in ipairs(orbColors) do
-		local orb = newInstance("Frame", {
-			AnchorPoint = Vector2.new(0.5, 0.5),
-			Size = UDim2.fromOffset(190 + index * 30, 190 + index * 30),
-			BackgroundColor3 = color,
-			BackgroundTransparency = 0.9,
-			BorderSizePixel = 0,
-			ZIndex = 0,
-		}, backdropFx)
-		corner(orb, 200)
-		if index == 1 then
-			themeBind(orb, "BackgroundColor3")
-		end
-		table.insert(blobs, { frame = orb, speed = 0.18 + index * 0.07, phase = index * 2.1 })
-	end
-
-	for _ = 1, 22 do
-		local size = math.random(2, 4)
-		local dot = newInstance("Frame", {
-			AnchorPoint = Vector2.new(0.5, 0.5),
-			Size = UDim2.fromOffset(size, size),
-			BackgroundColor3 = COLORS.accent,
-			BackgroundTransparency = 0.55 + math.random() * 0.35,
-			BorderSizePixel = 0,
-			ZIndex = 0,
-		}, backdropFx)
-		corner(dot, 4)
-		themeBind(dot, "BackgroundColor3")
-		table.insert(particles, {
-			frame = dot,
-			x = math.random(),
-			y = math.random(),
-			speed = 0.02 + math.random() * 0.05,
-			phase = math.random() * 6,
-		})
-	end
+	-- A dark veil keeps the text readable over the bright sky.
+	UI.bgTint = newInstance("Frame", {
+		Size = UDim2.fromScale(1, 1),
+		BackgroundColor3 = Color3.fromRGB(28, 14, 38),
+		BackgroundTransparency = 1 - Settings.bgDim,
+		BorderSizePixel = 0,
+		ZIndex = 0,
+	}, backdrop)
+	CompLarper.recolorScene()
 
 	-- Title bar doubles as the drag handle; double click recenters.
 	local titleBar = newInstance("Frame", {
@@ -6020,8 +5567,8 @@ function CompLarper.buildGui()
 		if resizeStart then
 			local scale = math.max(UI.scale.Scale, 0.1)
 			local moved = input.Position - resizeStart
-			local newWidth = math.clamp(resizeSize.X + moved.X / scale, 380, 900)
-			local newHeight = math.clamp(resizeSize.Y + moved.Y / scale, 280, 700)
+			local newWidth = math.clamp(resizeSize.X + moved.X / scale, 460, 1200)
+			local newHeight = math.clamp(resizeSize.Y + moved.Y / scale, 320, 860)
 			window.Size = UDim2.fromOffset(newWidth, newHeight)
 
 			-- The window is centered on its anchor, so shift it to keep the top left fixed.
@@ -6068,11 +5615,12 @@ function CompLarper.buildGui()
 		AnchorPoint = Vector2.new(1, 0),
 		Position = UDim2.new(1, -10, 0, 46),
 		Size = UDim2.fromOffset(searchWidth, 28),
-		BackgroundColor3 = COLORS.card,
+		BackgroundColor3 = COLORS.frost,
+		BackgroundTransparency = 0.5,
 		BorderSizePixel = 0,
 	}, window)
 	corner(searchFrame, 8)
-	outline(searchFrame, 0.9)
+	CompLarper.frost(searchFrame)
 	table.insert(glass, searchFrame)
 	UI.searchBox = newInstance("TextBox", {
 		Position = UDim2.fromOffset(10, 0),
@@ -6257,7 +5805,6 @@ function CompLarper.buildGui()
 	addSwitch(counters, "Counter Punish", "M1 when a counter ends", "counterPunish")
 
 	buildSecondaryPages(content, sidebar)
-	buildHomePage(content, sidebar)
 
 	-- Small round button that brings the window back, mostly for touch.
 	launcher = newInstance("TextButton", {
@@ -6293,52 +5840,7 @@ function CompLarper.buildGui()
 	}, UI.toastHolder)
 
 	-- Status HUD: fps, ping and the features that are currently on.
-	UI.hud = newInstance("Frame", {
-		Position = UDim2.fromOffset(54, 64),
-		Size = UDim2.fromOffset(0, 0),
-		AutomaticSize = Enum.AutomaticSize.XY,
-		BackgroundColor3 = COLORS.bg,
-		BackgroundTransparency = 0.25,
-		BorderSizePixel = 0,
-	}, gui)
-	corner(UI.hud, 8)
-	outline(UI.hud, 0.6)
-	newInstance("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 2) }, UI.hud)
-	newInstance("UIPadding", {
-		PaddingTop = UDim.new(0, 6),
-		PaddingBottom = UDim.new(0, 6),
-		PaddingLeft = UDim.new(0, 10),
-		PaddingRight = UDim.new(0, 10),
-	}, UI.hud)
-	UI.hudHeader = newInstance("TextLabel", {
-		Size = UDim2.fromOffset(0, 16),
-		AutomaticSize = Enum.AutomaticSize.X,
-		BackgroundTransparency = 1,
-		RichText = true,
-		Text = "COMP LARPER",
-		TextColor3 = COLORS.text,
-		TextXAlignment = Enum.TextXAlignment.Left,
-		Font = Enum.Font.GothamMedium,
-		TextSize = 12,
-		LayoutOrder = 0,
-	}, UI.hud)
-	for index in ipairs(TOGGLE_BINDS) do
-		UI.hudLines[index] = newInstance("TextLabel", {
-			Size = UDim2.fromOffset(0, 14),
-			AutomaticSize = Enum.AutomaticSize.X,
-			BackgroundTransparency = 1,
-			RichText = true,
-			Text = "",
-			TextColor3 = COLORS.dim,
-			TextXAlignment = Enum.TextXAlignment.Left,
-			Font = Enum.Font.Gotham,
-			TextSize = 11,
-			Visible = false,
-			LayoutOrder = index,
-		}, UI.hud)
-	end
-
-	selectTab("Home", true)
+	selectTab("Combat", true)
 	for name, button in pairs(tabButtons) do
 		connect(button.MouseButton1Click, function()
 			selectTab(name)
@@ -6364,8 +5866,6 @@ local STEPS = {
 	"resyncBlock",
 	"updateCounterBait",
 	"updateLockFrame",
-	"updateEsp",
-	"updateBackground",
 	"updateHud",
 	"updateAutosave",
 	"updateInfo",
@@ -6394,16 +5894,6 @@ function CompLarper.init()
 	Bot.installHook()
 	connect(userInputService.InputBegan, Bot.onKey)
 
-	connect(runService.RenderStepped, function()
-		local camera = workspace.CurrentCamera
-		if Settings.fovEnabled and camera then
-			camera.FieldOfView = Settings.fov
-		end
-
-		lightingService.GlobalShadows = not Settings.noShadows and originalShadows
-	end)
-
-	connect(playersService.PlayerRemoving, removeEsp)
 
 	log("CompLarper loaded; input remote " .. (getRemote() and "found" or "missing"))
 	notify(string.format("CompLarper loaded  •  %s opens the menu", Settings.keyMenu), "good")
@@ -6421,10 +5911,6 @@ function CompLarper.detach()
 		connection:Disconnect()
 	end
 	table.clear(connections)
-
-	for player in pairs(espObjects) do
-		removeEsp(player)
-	end
 
 	for track in pairs(dashes) do
 		untrackDash(track, true)
@@ -6452,7 +5938,6 @@ function CompLarper.detach()
 	shared.CompLarperFilter = nil
 
 	stopLock()
-	lightingService.GlobalShadows = originalShadows
 
 	if gui then
 		gui:Destroy()
