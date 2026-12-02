@@ -5368,7 +5368,481 @@ function CompLarper.resetSettings()
 	notify("Settings reset to defaults", "good")
 end
 
----Build the Timing and Whitelist pages.
+-- Scoped so the flag helpers do not eat into the chunk's local limit.
+local buildFlagPage
+do
+-- Flags the editor has applied this session; survives re-executes so Reset still has the originals.
+local appliedFlags = shared.CompLarperFlags or {}
+shared.CompLarperFlags = appliedFlags
+
+-- Prefixes stripped when the executor wants the bare flag name.
+local FLAG_PREFIXES = { "^DFFlag", "^SFFlag", "^FFlag", "^DFInt", "^SFInt", "^FInt", "^DFString", "^FString", "^DFLog", "^FLog" }
+
+-- Quick flags; Roblox renames these between versions, so the editor reports any it cannot find.
+local FLAG_PRESETS = {
+	{
+		title = "Unlock FPS",
+		subtitle = "Raises the task scheduler frame cap",
+		flags = { { "DFIntTaskSchedulerTargetFps", "9999" } },
+	},
+	{
+		title = "Show FPS Counter",
+		subtitle = "Debug FPS readout in the corner",
+		flags = { { "FFlagDebugDisplayFPS", "True" } },
+	},
+	{
+		title = "Shadows Off",
+		subtitle = "Drops the shadow intensity to zero",
+		flags = { { "FIntRenderShadowIntensity", "0" } },
+	},
+	{
+		title = "Grass Off",
+		subtitle = "Pulls the grass draw distance in to nothing",
+		flags = { { "FIntFRMMinGrassDistance", "0" }, { "FIntFRMMaxGrassDistance", "0" } },
+	},
+	{
+		title = "Gray Sky",
+		subtitle = "Flat gray sky, cheaper to render",
+		flags = { { "FFlagDebugSkyGray", "True" } },
+	},
+	{
+		title = "Performance Pack",
+		subtitle = "183 flags: graphics, network and physics tuning",
+		flags = {
+			{ "FFlagDebugDisableTelemetryV2Stat", "True" },
+			{ "DFIntRakNetMtuValue1InBytes", "1396" },
+			{ "DFIntMinNetworkLoopMs", "1" },
+			{ "FFlagDebugGraphicsPreferVulkan", "False" },
+			{ "DFIntCSGLevelOfDetailSwitchingDistanceL23", "3" },
+			{ "FFlagEnableParallelPhysicsJobs", "True" },
+			{ "DFIntRakNetNakResendDelayMs", "1" },
+			{ "DFFlagRakNetFixBwCollapse", "False" },
+			{ "FFlagPhysicsUseMultithreadedSolver", "True" },
+			{ "FIntRenderGrassDetailStrands", "0" },
+			{ "FFlagNetworkSettingsAllowPredictiveInput", "True" },
+			{ "FFlagDebugGraphicsPreferD3D11", "True" },
+			{ "DFIntRakNetMtuValue3InBytes", "1250" },
+			{ "FFlagGraphicsDisableBloom", "True" },
+			{ "DFIntRakNetApplicationFeedbackScaleUpFactorHundredthPercent", "0" },
+			{ "FFlagFixGraphicsQuality", "True" },
+			{ "FFlagNetworkSettingsEnableRealtimeDataDelivery", "True" },
+			{ "DFFlagTextureQualityOverrideEnabled", "True" },
+			{ "FFlagGraphicsGLEnableHQShadersExclusion", "False" },
+			{ "FFlagOptimizeNetworkRouting", "True" },
+			{ "DFFlagGameNetFixReplicationSkipBug", "True" },
+			{ "FFlagNetworkSettingsIncomingReplicationThrottle", "False" },
+			{ "DFIntRakNetSelectTimeoutMs", "1" },
+			{ "FIntRenderLocalLightUpdatesMax", "2" },
+			{ "FFlagDebugGraphicsPreferD3D11FL10", "True" },
+			{ "FFlagGraphicsFixMsaaInGuiScene", "True" },
+			{ "FFlagNetworkSettingsUseHighPriorityPings", "True" },
+			{ "DFIntNetworkInProcessLimitGameplayMsClient", "0" },
+			{ "FFlagTerrainShadows", "False" },
+			{ "FFlagRenderParticles", "False" },
+			{ "DFIntRakNetApplicationFeedbackScaleUpThresholdPercent", "0" },
+			{ "FIntRenderShadowmapBias", "100" },
+			{ "FFlagRenderShadows", "False" },
+			{ "DFIntConnectionMTUSize", "1396" },
+			{ "FFlagTaskSchedulerLimitTargetFpsTo2402", "False" },
+			{ "FFlagParallelRendering", "True" },
+			{ "FFlagRenderHighlight", "False" },
+			{ "FFlagGraphicsDisableDepthOfField", "True" },
+			{ "DFIntRaknetBandwidthPingSendEveryXSeconds", "1" },
+			{ "FIntRenderLocalLightFadeInMs", "0" },
+			{ "DFFlagRakNetUnblockSelectOnShutdownByWritingToSocket", "True" },
+			{ "DFIntClientNetworkInfluxHundredthsPercentage", "0" },
+			{ "FFlagRenderDebugCheckThreading2", "True" },
+			{ "FFlagGraphicsDisableSunRays", "True" },
+			{ "FIntRakNetResendBufferArrayLength", "128" },
+			{ "FIntTargetRefreshRate", "100000" },
+			{ "DFIntPerformanceControlTextureQualityBestUtility", "-1" },
+			{ "FFlagGraphicsEnableFrameFlipLate", "False" },
+			{ "FFlagDebugDisplayFPS", "True" },
+			{ "FIntRuntimeMaxNumOfThreads", "2147483647" },
+			{ "DFIntMinimalNetworkPrediction", "0.1" },
+			{ "FFlagGraphicsDisableLightingBlur", "True" },
+			{ "FFlagDebugDisableTelemetryEventIngest", "True" },
+			{ "DFIntCSGLevelOfDetailSwitchingDistance", "1" },
+			{ "DFIntRakNetLoopMs", "1" },
+			{ "DFIntTaskSchedulerTargetFps", "595959" },
+			{ "DFIntMegaReplicatorNetworkQualityProcessorUnit", "10" },
+			{ "DFIntRakNetResendRttMultiple", "2" },
+			{ "FIntRenderLocalLightUpdatesMin", "6" },
+			{ "FIntRomarkStartWithGraphicQualityLevel", "10" },
+			{ "DFFlagDisableFastLogTelemetry", "True" },
+			{ "FFlagNetworkSettingsProcessPacketsOnMultipleThreads", "True" },
+			{ "DFFlagPhysicsMechanismCacheOptimizeAlloc", "true" },
+			{ "DFFlagSampleAndRefreshRakPing", "True" },
+			{ "FFlagDebugCheckRenderThreading", "True" },
+			{ "DFIntPlayerNetworkUpdateRate", "60" },
+			{ "FFlagRenderNoLowFrmBloom", "True" },
+			{ "FFlagNetworkSettingsUseNewPacketScheduler", "True" },
+			{ "DFIntNetworkLatencyTolerance", "1" },
+			{ "DFIntAnimationLodFacsDistanceMin", "10" },
+			{ "FFlagGraphicsDisablePostEffects", "True" },
+			{ "FFlagGlobalShadows", "False" },
+			{ "FIntTaskSchedulerThreadMin", "4" },
+			{ "FFlagOptimizeNetworkTransport", "True" },
+			{ "DFIntGameNetCompressionLodByteBudgetThresholdPct", "0" },
+			{ "DFFlagSimSolverOptimizeGeometricStiffness4", "True" },
+			{ "FFlagOptimizeNetwork", "True" },
+			{ "DFFlagRakNetEnablePoll", "True" },
+			{ "FFlagNetworkSettingsEnableLagCompensation", "True" },
+			{ "FFlagDebugDisableTelemetryV2Event", "True" },
+			{ "FFlagDisablePostFx", "True" },
+			{ "FFlagGraphicsGLEnableSuperHQShadersExclusion", "False" },
+			{ "FIntFRMMaxGrassDistance", "0" },
+			{ "FLogNetwork", "7" },
+			{ "DFIntRenderingThrottleDelayInMS", "1" },
+			{ "DFFlagNetworkSchemaImprovements", "True" },
+			{ "DFIntWaitOnUpdateNetworkLoopEndedMS", "100" },
+			{ "FFlagNetworkSettingsEnableParallelSends", "True" },
+			{ "FIntHSRClusterSymmetryDistancePercent", "10000" },
+			{ "DFIntNetworkSchemaCompressionRatio", "0" },
+			{ "FFlagGraphicsEnableLowQualityDOF", "True" },
+			{ "FFlagRenderLegacyShadowsQualityRefactor", "True" },
+			{ "DFIntNetworkQualityResponderUnit", "10" },
+			{ "DFIntCSGLevelOfDetailSwitchingDistanceL34", "4" },
+			{ "FFlagDebugRenderingSetDeterministic", "True" },
+			{ "DFFlagTrackNetworkSenderStall", "True" },
+			{ "DFIntCSGLevelOfDetailSwitchingDistanceL12", "2" },
+			{ "DFIntGraphicsOptimizationModeMaxFrameTimeTargetMs", "20" },
+			{ "DFFlagGraphicsQualityUsageTelemetry", "False" },
+			{ "DFIntNetworkQualityResponderMaxWaitTime", "1" },
+			{ "FIntRenderShadowIntensity", "0" },
+			{ "DFIntTextureQualityOverride", "3" },
+			{ "DFFlagSimSolverOptimizeLDLCache", "True" },
+			{ "DFIntNetworkPrediction", "120" },
+			{ "FFlagGraphicsTextureStreaming", "True" },
+			{ "DFFlagRakNetDetectRecvThreadOverload", "True" },
+			{ "DFIntRakNetPingFrequencyMillisecond", "2000" },
+			{ "DFIntAnimationLodFacsDistanceMax", "50" },
+			{ "FFlagRenderCSM", "False" },
+			{ "FFlagGraphicsDisableAnisotropicFiltering", "True" },
+			{ "FFlagGraphicsDisableColorCorrection", "True" },
+			{ "FIntTaskSchedulerAutoThreadLimit", "10" },
+			{ "DFFlagDebugRenderForceTechnologyVoxel", "True" },
+			{ "FIntFRMMinGrassDistance", "0" },
+			{ "FFlagGraphicsLowQualityTerrain", "True" },
+			{ "FFlagNetworkSettingsSenderRate", "60" },
+			{ "DFFlagOptimizeClusterCacheAlloc", "True" },
+			{ "FFlagOptimizeServerTickRate", "True" },
+			{ "DFIntRakNetMtuValue2InBytes", "1337" },
+			{ "FFlagHandleAltEnterFullscreenManually", "False" },
+			{ "DFFlagDisableDPIScale", "True" },
+			{ "FIntDebugForceMSAASamples", "4" },
+			{ "DFIntGameNetPVHeaderRotationalVelocityZeroCutoffExponent", "-5000" },
+			{ "DFIntTimestepArbiterAngAccelerationThresholdThou", "1073741823" },
+			{ "DFIntMaxFrameBufferSize", "2147483647" },
+			{ "DFFlagSimStepPhysicsCheckTimeStep", "True" },
+			{ "DFIntReplicatorTopContainerCountLimit", "2147483647" },
+			{ "FFlagEnablePhysicsAdaptiveTimeSteppingIXP", "True" },
+			{ "DFIntTimestepArbiterBoundingBoxIntersectionThresholdThou1", "1073741823" },
+			{ "DFIntGameNetDontSendRedundantDeltaThresholdMillionth", "1" },
+			{ "DFIntGameNetPVHeaderTranslationZeroCutoffExponent", "-5000" },
+			{ "DFIntRuntimeConcurrency", "2147483647" },
+			{ "DFIntTimestepArbiterHumanoidLinearVelThreshold", "1" },
+			{ "DFIntTimestepArbiterCharacteristicLengthThou", "1073741823" },
+			{ "DFIntTimestepArbiterBoundingBoxIntersectionThresholdThou2", "2147483646" },
+			{ "DFIntMaxAverageFrameDelayExceedFactor", "2147483647" },
+			{ "FIntMaxTimestepMultiplierContstraint", "2147483647" },
+			{ "DFIntMemoryUtilityCurveBaseHundrethsPercent", "2147483647" },
+			{ "DFIntAssetPreloading", "2147483647" },
+			{ "FIntInterpolationAwareTargetTimeLerpHundredth", "20" },
+			{ "DFIntTimestepArbiterCollidingHumanoidTsm", "150" },
+			{ "DFIntTimestepArbiterConditionNumberThresholdThou", "1000" },
+			{ "DFIntReplicationMaxPacketSize", "2147483647" },
+			{ "DFIntSimAdaptiveHumanoidPDControllerSubstepMultiplier", "150" },
+			{ "DFIntTargetTimeDelayFactorTenths", "2147483647" },
+			{ "DFFlagSimAdaptiveAdjustTimestepForControllerManager", "False" },
+			{ "DFIntTimestepArbiterHumanoidTurningVelThreshold", "1" },
+			{ "FIntMaxTimestepMultiplierIntegrationError", "2147483647" },
+			{ "DFIntTimestepArbiterThresholdCFLThou", "5000000" },
+			{ "DFIntInterpolationFrameRotVelocityThresholdMillionth", "5" },
+			{ "DFIntGameNetDontSendRedundantDeltaPositionMillionth", "1" },
+			{ "DFIntSimDefaultHumanoidTimestepMultiplier", "150" },
+			{ "FFlagGameBasicSettingsFramerateCap5", "False" },
+			{ "DFIntMemoryUtilityCurveNumSegments", "2147483647" },
+			{ "DFIntSimExplicitlyCappedTimestepMultiplier", "2147483646" },
+			{ "DFIntGameNetPVHeaderRotationOrientIdToleranceExponent", "-2147483647" },
+			{ "DFFlagDebugSimUseManualTimestepMultiplier", "False" },
+			{ "DFIntSimTimestepMultiplierDebounceCount", "2" },
+			{ "DFIntTimestepArbiterOmegaThou", "1073741823" },
+			{ "DFIntInterpolationFrameVelocityThresholdMillionth", "5" },
+			{ "DFIntTimestepArbiterVelocityCriteriaThresholdTwoDt", "2147483646" },
+			{ "DFIntTimestepArbiterVelocityCriteriaThresholdFourDt", "1073741823" },
+			{ "DFIntGameNetPVHeaderLinearVelocityZeroCutoffExponent", "-5000" },
+			{ "FIntMaxTimestepMultiplierBuoyancy", "2147483647" },
+			{ "FIntMaxTimestepMultiplierHumanoid", "2147483647" },
+			{ "FIntMaxTimestepMultiplierVelocity", "2147483647" },
+			{ "DFIntGameNetDontSendRedundantNumTimes", "1" },
+			{ "DFIntTargetTimeDelayFacctorTenths", "10" },
+			{ "FIntMaxTimestepMultiplierAcceleration", "2147483647" },
+			{ "DFIntReplicatorJoinDiagnosticLargeInstancesToKeep", "2147483647" },
+			{ "DFIntTimestepArbiterAccelerationModelFactorThou", "1000" },
+			{ "DFIntInterpolationFramePositionThresholdMillionth", "5" },
+			{ "DFFlagUseNewHumanoidNetworkOwnership", "True" },
+			{ "DFFlagHumanoidParallelMove", "True" },
+			{ "DFFlagHumanoidParallelJump", "True" },
+			{ "DFFlagEnablePhysicsPrediction", "True" },
+			{ "DFIntHumanoidNetworkOwnershipDelay", "0" },
+			{ "DFIntCharacterMovementReplicationRate", "240" },
+			{ "DFIntPhysicsSenderRate", "240" },
+			{ "DFIntNetworkInterpolationDelay", "0" },
+			{ "DFIntPingCompensationBias", "0" },
+			{ "DFFlagNetworkUseClientPrediction", "True" },
+			{ "DFFlagNetworkSkipResendOnMinorCorrection", "True" },
+		},
+	},
+}
+
+---Read a flag through the executor.
+---@param name string
+---@return string?
+local function readFlag(name)
+	if not getfflag then
+		return nil
+	end
+
+	local ok, value = pcall(getfflag, name)
+	if ok and value ~= nil and tostring(value) ~= "" then
+		return tostring(value)
+	end
+
+	return nil
+end
+
+---Find the spelling of a flag name the executor recognizes.
+---@param name string
+---@return string?
+---@return string?
+local function resolveFlag(name)
+	local candidates = { name }
+	for _, prefix in ipairs(FLAG_PREFIXES) do
+		if name:find(prefix) then
+			table.insert(candidates, (name:gsub(prefix, "")))
+		end
+	end
+
+	for _, candidate in ipairs(candidates) do
+		local value = readFlag(candidate)
+		if value ~= nil then
+			return candidate, value
+		end
+	end
+
+	return nil, nil
+end
+
+---Turn what was typed into the string the flag expects.
+---@param name string
+---@param value string
+---@return string
+local function normalizeFlagValue(name, value)
+	local lowered = value:lower()
+	local ok, kind = pcall(function()
+		return getfflagtype and getfflagtype(name) or ""
+	end)
+
+	local isBool = ok and tostring(kind):lower():find("bool") ~= nil
+	if lowered == "true" or lowered == "false" or (isBool and (lowered == "1" or lowered == "0")) then
+		local on = lowered == "true" or lowered == "1"
+		return on and "True" or "False"
+	end
+
+	return value
+end
+
+---Set a flag and remember what it was before.
+---@param rawName string
+---@param rawValue string
+---@return boolean
+---@return string
+local function applyFlag(rawName, rawValue)
+	local name = rawName:gsub("%s", "")
+	local value = rawValue:match("^%s*(.-)%s*$")
+
+	if name == "" then
+		return false, "Enter a flag name"
+	end
+
+	if not setfflag then
+		return false, "No setfflag"
+	end
+
+	local resolved, current = resolveFlag(name)
+	if not resolved then
+		return false, "Unknown flag"
+	end
+
+	local normalized = normalizeFlagValue(resolved, value)
+	local ok = pcall(setfflag, resolved, normalized)
+	if not ok then
+		return false, "Set failed"
+	end
+
+	local original = appliedFlags[resolved] and appliedFlags[resolved].original or current
+	appliedFlags[resolved] = { value = readFlag(resolved) or normalized, original = original }
+
+	return true, resolved .. " = " .. appliedFlags[resolved].value
+end
+
+---Put a flag back to the value it had before the editor touched it.
+---@param name string
+---@return boolean
+local function resetFlag(name)
+	local entry = appliedFlags[name]
+	if not entry then
+		return false
+	end
+
+	appliedFlags[name] = nil
+	if entry.original == nil then
+		return false
+	end
+
+	return pcall(setfflag, name, entry.original)
+end
+
+---Add a row with a text box on the right.
+---@param card Frame
+---@param title string
+---@param subtitle string?
+---@param placeholder string
+---@return TextBox
+local function addInput(card, title, subtitle, placeholder)
+	local row = createRow(card, title, subtitle)
+	local holder = newInstance("Frame", {
+		AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.fromScale(1, 0.5),
+		Size = UDim2.fromOffset(150, 24),
+		BackgroundColor3 = COLORS.off,
+		BorderSizePixel = 0,
+	}, row)
+	corner(holder, 6)
+	newInstance("UIPadding", { PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8) }, holder)
+
+	return newInstance("TextBox", {
+		Size = UDim2.fromScale(1, 1),
+		BackgroundTransparency = 1,
+		Text = "",
+		PlaceholderText = placeholder,
+		PlaceholderColor3 = COLORS.dim,
+		TextColor3 = COLORS.text,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+		ClearTextOnFocus = false,
+		Font = Enum.Font.GothamMedium,
+		TextSize = 11,
+	}, holder)
+end
+
+---Build the FFlags page.
+---@param content Frame
+---@param sidebar Frame
+function buildFlagPage(content, sidebar)
+	local flagPage = addPage("FFlags", 6, content, sidebar)
+	local status = "Ready"
+
+	local editor = addSection(flagPage, "Editor")
+	local nameBox = addInput(editor, "Flag Name", "Full name, like DFIntTaskSchedulerTargetFps", "FlagName")
+	local valueBox = addInput(editor, "Value", "True / False, a number or text", "Value")
+
+	local applied = addSection(flagPage, "Applied")
+
+	local function refreshApplied()
+		for _, child in ipairs(applied:GetChildren()) do
+			if child:IsA("GuiObject") and child.LayoutOrder > 1 then
+				child:Destroy()
+			end
+		end
+		orders[applied] = 1
+
+		local names = {}
+		for name in pairs(appliedFlags) do
+			table.insert(names, name)
+		end
+		table.sort(names)
+
+		for _, name in ipairs(names) do
+			local entry = appliedFlags[name]
+			local subtitle = string.format("%s  (was %s)", entry.value, tostring(entry.original or "unknown"))
+			addAction(applied, name, subtitle, "Reset", function()
+				local restored = resetFlag(name)
+				status = restored and ("Reset " .. name) or "No original, restart to restore"
+				notify(status, restored and "good" or "bad")
+				refreshApplied()
+			end)
+		end
+
+		if #names == 0 then
+			createRow(applied, "Nothing applied")
+		end
+
+		refreshSearch()
+	end
+
+	addAction(editor, "Apply", "Set the flag to the value", "Apply", function()
+		local ok, message = applyFlag(nameBox.Text, valueBox.Text)
+		status = message
+		notify(message, ok and "good" or "bad")
+		refreshApplied()
+	end)
+	addAction(editor, "Read", "Load the current value into the box", "Read", function()
+		local resolved, value = resolveFlag((nameBox.Text:gsub("%s", "")))
+		if not resolved then
+			status = "Unknown flag"
+			notify(status, "bad")
+			return
+		end
+
+		nameBox.Text = resolved
+		valueBox.Text = value
+		status = resolved .. " = " .. value
+	end)
+	addInfo(editor, "Result", function()
+		return status
+	end)
+
+	local presets = addSection(flagPage, "Quick Flags")
+	for _, preset in ipairs(FLAG_PRESETS) do
+		addAction(presets, preset.title, preset.subtitle, "Apply", function()
+			local failed = 0
+			for _, flag in ipairs(preset.flags) do
+				if not applyFlag(flag[1], flag[2]) then
+					failed += 1
+				end
+			end
+
+			local total = #preset.flags
+			status = failed == 0 and (preset.title .. " applied")
+				or string.format("%s: %d/%d set, %d missing", preset.title, total - failed, total, failed)
+			notify(status, failed < total and "good" or "bad")
+			refreshApplied()
+		end)
+	end
+
+	local tools = addSection(flagPage, "Tools")
+	addAction(tools, "Reset All", "Restore every flag this editor changed", "Reset", function()
+		local names = {}
+		for name in pairs(appliedFlags) do
+			table.insert(names, name)
+		end
+
+		for _, name in ipairs(names) do
+			resetFlag(name)
+		end
+
+		status = "Reset " .. #names .. " flags"
+		notify(status, "good")
+		refreshApplied()
+	end, true)
+
+	refreshApplied()
+end
+end
+
+---Build the Timing, Whitelist and FFlags pages.
 ---@param content Frame
 ---@param sidebar Frame
 local function buildSecondaryPages(content, sidebar)
@@ -5464,6 +5938,7 @@ local function buildSecondaryPages(content, sidebar)
 		task.delay(0.3, refreshWhitelist)
 	end)
 
+	buildFlagPage(content, sidebar)
 end
 
 ---Build the island bar that shows while the menu is closed.
