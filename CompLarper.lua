@@ -207,7 +207,6 @@ local Settings = {
 	drawSteer = 50,
 	drawName = "",
 	drawOnUppercut = false,
-	drawTrigger = "On Hit",
 	drawDelay = 0,
 	autoEvasive = false,
 	uppercutMacro = false,
@@ -2168,10 +2167,6 @@ local function onHealthChanged(health)
 	end
 
 	local pierced = os.clock() < blockHoldUntil
-	if bestEntry.kind == "UPPERCUT" and Settings.drawTrigger == "On Hit" then
-		CompLarper.tech("uppercut hit")
-	end
-
 	CompLarper.learnMove(bestEntry.id, elapsed, pierced)
 	if Settings.autoTune and Settings.autoBlock and bestEntry.handled and bestEntry.rolled and not pierced and not bestEntry.hitUs then
 		CompLarper.tuneBlock(true)
@@ -2564,9 +2559,6 @@ function CompLarper.onThreatTrack(ctx)
 		releaseBlock()
 	end
 	moves[ctx.track] = entry
-	if ctx.kind == "UPPERCUT" and entry.threat and Settings.drawTrigger == "On Swing" then
-		CompLarper.tech("uppercut swing")
-	end
 	labEvent("THREAT", { threat = entry.threat, distance = ctx.distance })
 
 	-- Flash a warning for the moves that hurt most, even with auto block off.
@@ -2928,6 +2920,11 @@ local function onOwnTrack(track, fromEvent)
 
 	if not ACTION_PRIORITIES[track.Priority] then
 		return
+	end
+
+	-- Our own uppercut: follow it with Q and the pattern.
+	if id and (UPPERCUT_IDS[id] or learned.uppercut[id]) then
+		CompLarper.tech("my uppercut")
 	end
 
 	-- Our own M1 swings teach the M1 ids, so the same swing from an enemy is always blocked.
@@ -6070,8 +6067,11 @@ function CompLarper.buildGui()
 	addKeybind(pattern, "Run Key", "Press to run the pattern, press again to cancel", "keyDrawPattern")
 	addAction(pattern, "Pattern Editor", "Draw, save and pick your dash patterns", "Open", CompLarper.openDrawPad)
 	addAction(pattern, "Run Pattern", "Run the active pattern at the nearest enemy", "Run", CompLarper.startPattern)
-	addSwitch(pattern, "Tech On Uppercut", "Press Q and run the pattern when an uppercut gets you", "drawOnUppercut")
-	addCycle(pattern, "Tech Trigger", "On Hit techs once it lands, On Swing goes as the uppercut starts", "drawTrigger", { "On Hit", "On Swing" })
+	addAction(pattern, "Learn My Uppercut", "Then uppercut yourself once so it is recognised", "Learn", function()
+		learning = "uppercut"
+		notify("Learning uppercut: use your uppercut now")
+	end)
+	addSwitch(pattern, "Tech On Uppercut", "Press Q and run the pattern when you uppercut", "drawOnUppercut")
 	addSlider(pattern, "Tech Delay", "Wait after the trigger before the tech goes out", "drawDelay", 0, 300, 10, " ms")
 	addSwitch(pattern, "Fit To Dash", "Scale the pattern so it fills your dash range", "drawFit")
 	addSlider(pattern, "Turn Boost", "How hard the camera turns into each bend", "drawTurn", 0, 100, 5, "%")
