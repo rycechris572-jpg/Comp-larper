@@ -208,15 +208,24 @@ local Settings = {
 	drawName = "",
 	drawOnUppercut = false,
 	drawDelay = 0,
-	fpsBoost = false,
-	fpsSky = true,
-	fpsNoVfx = true,
-	fpsStrip = true,
-	fpsCustom = true,
+	fpsPreset = "Off",
 	fpsVfxColor = "Theme",
 	fpsVfxSize = 100,
 	fpsVfxStyle = "Burst",
 	fpsDashTrail = true,
+	fxCracks = true,
+	fxFlash = true,
+	fxCombo = true,
+	fxAfterimage = true,
+	fxDust = true,
+	fxSpeedLines = true,
+	fxDashPop = true,
+	fxBlock = true,
+	fxOutline = true,
+	fxWarnRing = true,
+	fxEmote = true,
+	fxEmoteStyle = "Random",
+	fxAmbient = "Off",
 	autoEvasive = false,
 	uppercutMacro = false,
 	evasiveMode = "Ragdoll",
@@ -2570,6 +2579,8 @@ function CompLarper.onThreatTrack(ctx)
 	moves[ctx.track] = entry
 	labEvent("THREAT", { threat = entry.threat, distance = ctx.distance })
 
+	CompLarper.fxEvent("threat", ctx, entry)
+
 	-- Flash a warning for the moves that hurt most, even with auto block off.
 	if Settings.dangerAlert and entry.threat and (ctx.kind == "UPPERCUT" or ctx.kind == "BARRAGE") then
 		Bot.popup(ctx.kind == "UPPERCUT" and "UPPERCUT!" or "CONSEC!", COLORS.bad, 0.22)
@@ -3163,6 +3174,7 @@ function CompLarper.scanEnemies()
 		local previousHealth = enemyHealth[humanoid]
 		if previousHealth and humanoid.Health < previousHealth - 0.01 then
 			enemyHurtAt[humanoid] = now
+			CompLarper.fxEvent("hurt", humanoid, character)
 
 			-- Count our own hits: they got hurt just after our M1, close to us.
 			local _, myRoot = getMe()
@@ -3247,6 +3259,7 @@ end
 ---@param kind string
 ---@param track AnimationTrack
 function Bot.onOwnDash(kind, track)
+	CompLarper.fxEvent("dash")
 	if Settings.sideBoost and (kind == "LEFT" or kind == "RIGHT") then
 		Bot.boostDash(kind, track)
 	end
@@ -5406,19 +5419,43 @@ local function buildSecondaryPages(content, sidebar)
 	-- FPS Booster.
 	local fpsPage = addPage("FPS Booster", 4, content, sidebar)
 	local booster = addSection(fpsPage, "Booster")
-	addSwitch(booster, "FPS Booster", "Master switch, everything below follows it", "fpsBoost")
-	addSwitch(booster, "Grey Sky", "Flat grey sky, no clouds, stars or colour grading", "fpsSky")
-	addSwitch(booster, "No VFX", "Cut particles, trails, beams, lights and screen effects", "fpsNoVfx")
-	addSwitch(booster, "Strip Textures", "Plain parts, no decals, textures, shadows or water waves", "fpsStrip")
+	addCycle(booster, "Preset", "Low cuts effects, Potato adds grey sky, plain map and ground lines, Extreme also strips other players", "fpsPreset", { "Off", "Low", "Potato", "Extreme" })
 	addInfo(booster, "Status", function()
 		local fps = CompLarper.fps
 		return fps.active and string.format("On  (%d instances handled)", fps.count) or "Off"
 	end)
 
 	local custom = addSection(fpsPage, "Custom VFX")
-	addSwitch(custom, "Custom VFX", "A light neon burst on every hit in place of the game's effects", "fpsCustom")
-	addCycle(custom, "Style", "Burst, Shockwave, Slash, Stars, or a random one each hit", "fpsVfxStyle", { "Burst", "Shockwave", "Slash", "Stars", "Random" })
+	addInfo(custom, "Active", function()
+		return CompLarper.fps.flags.custom and CompLarper.fps.active and "Yes, on every preset above Off" or "No, pick a preset"
+	end)
+	addCycle(custom, "Style", "Pick a hit effect, or Random for a different one each hit", "fpsVfxStyle", { "Burst", "Shockwave", "Slash", "Stars", "Pillar", "Spiral", "Cross", "Glitch", "Random" })
 	addSwitch(custom, "Dash Trail", "Neon streaks behind you while you dash", "fpsDashTrail")
+	addAction(custom, "Preview Hit", "Play the hit effects in front of you", "Play", function()
+		local _, root = getMe()
+		if root then
+			local position = root.Position + root.CFrame.LookVector * 6
+			CompLarper.fxHit(position)
+			CompLarper.fpsBurst(position + Vector3.new(0, 1, 0))
+		end
+	end)
+
+	local extra = addSection(fpsPage, "Extra VFX")
+	addSwitch(extra, "Hit Cracks", "Cracks spread over the ground under someone you hit", "fxCracks")
+	addSwitch(extra, "Hit Flash", "White pulse when you land a hit, red when you get hit", "fxFlash")
+	addSwitch(extra, "Combo Numbers", "A floating hit count over the target", "fxCombo")
+	addSwitch(extra, "Afterimages", "Fading copies of you left behind when you dash", "fxAfterimage")
+	addSwitch(extra, "Dash Pop", "A ring at your feet when you dash", "fxDashPop")
+	addSwitch(extra, "Landing Dust", "A ring of dust when you land from a fall", "fxDust")
+	addSwitch(extra, "Speed Lines", "Streaks at the screen edge while you dash", "fxSpeedLines")
+	addSwitch(extra, "Block Bubble", "A shield bubble when you block, bigger on a timed block", "fxBlock")
+	addSwitch(extra, "Attack Outline", "A pulsing outline on someone while they attack you", "fxOutline")
+	addSwitch(extra, "Warning Ring", "Rings close in on your feet when an uppercut or consec starts", "fxWarnRing")
+	addCycle(extra, "Ambient", "Weather around you", "fxAmbient", { "Off", "Petals", "Embers", "Snow" })
+
+	local emotes = addSection(fpsPage, "Emote VFX")
+	addSwitch(emotes, "Emote VFX", "Effects around you while you emote", "fxEmote")
+	addCycle(emotes, "Emote Style", "Random picks a new one every emote", "fxEmoteStyle", { "Sparkles", "Rings", "Hearts", "Notes", "Fireflies", "Random" })
 	addCycle(custom, "Colour", "Burst colour, Theme follows the menu", "fpsVfxColor", { "Theme", "White", "Pink", "Cyan", "Red", "Gold" })
 	addSlider(custom, "Size", "How big the burst is", "fpsVfxSize", 50, 200, 10, "%")
 	addAction(custom, "Test Burst", "Play one in front of you, needs the booster on", "Test", function()
@@ -6875,7 +6912,15 @@ function CompLarper.updatePattern(delta)
 	run.segment = bestSegment
 	run.progress = math.max(run.progress, bestProgress)
 	run.maxError = math.max(run.maxError, bestDistance)
-	if run.progress >= run.total - 2.5 then
+	-- Finished the moment the end of the line is reached, so the camera is handed back at once.
+	local remaining = run.total - run.progress
+	if remaining <= 4 or (predicted - points[count]).Magnitude < 5 then
+		CompLarper.stopPattern("done")
+		return
+	end
+
+	-- Stopped short of the end with no dash left that would help: let go, do not keep holding the camera.
+	if run.dashes > 0 and speed < 10 and now - run.lastDash > 0.6 and (remaining < draw.reach * 0.6 or run.dashes >= 5) then
 		CompLarper.stopPattern("done")
 		return
 	end
@@ -6928,7 +6973,7 @@ function CompLarper.updatePattern(delta)
 	end
 
 	-- Dash forward again once the last dash is over and the camera points along the line.
-	if run.dashes < 5 and now - run.lastDash >= 0.4 and speed < 22 then
+	if run.dashes < 5 and remaining > 8 and now - run.lastDash >= 0.4 and speed < 22 then
 		run.waitSince = run.waitSince or now
 		local aligned = run.error ~= nil and math.abs(run.error) < 0.2
 		if aligned or now - run.waitSince > 0.25 then
@@ -7081,7 +7126,15 @@ CompLarper.fps = {
 	hooked = {},
 	characters = setmetatable({}, { __mode = "k" }),
 	connections = {},
-	keys = { "fpsBoost", "fpsSky", "fpsNoVfx", "fpsStrip", "fpsCustom" },
+	keys = { "fpsPreset" },
+	flags = {},
+	-- What each preset turns on.
+	presets = {
+		Off = {},
+		Low = { vfx = true, custom = true },
+		Potato = { vfx = true, custom = true, sky = true, strip = true, ground = true },
+		Extreme = { vfx = true, custom = true, sky = true, strip = true, ground = true, extreme = true },
+	},
 	signature = "",
 	token = 0,
 	active = false,
@@ -7167,7 +7220,7 @@ end
 ---@param shape Enum.PartType
 ---@return Part
 function CompLarper.fpsPart(size, cframe, color, shape)
-	return newInstance("Part", {
+	local part = newInstance("Part", {
 		Anchored = true,
 		CanCollide = false,
 		CanQuery = false,
@@ -7180,7 +7233,8 @@ function CompLarper.fpsPart(size, cframe, color, shape)
 		CFrame = cframe,
 		Color = color,
 		Transparency = 0.1,
-	}, CompLarper.fps.folder)
+	}, CompLarper.vfxFolder())
+	return part
 end
 
 ---A flash with shards flying out.
@@ -7266,6 +7320,157 @@ function CompLarper.fpsStars(position, scale)
 	end
 end
 
+---A white hot core under every burst so it reads as a hit.
+---@param position Vector3
+---@param scale number
+function CompLarper.fpsCore(position, scale)
+	local core = CompLarper.fpsPart(Vector3.one * 2.4 * scale, CFrame.new(position), Color3.new(1, 1, 1), Enum.PartType.Ball)
+	core.Transparency = 0
+	tweenService:Create(core, TweenInfo.new(0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+		Size = Vector3.one * 0.3,
+		Transparency = 1,
+	}):Play()
+	task.delay(0.2, core.Destroy, core)
+end
+
+---A tall beam that shoots up from the hit.
+---@param position Vector3
+---@param scale number
+function CompLarper.fpsPillar(position, scale)
+	local color = CompLarper.fpsColor()
+	local beam = CompLarper.fpsPart(Vector3.new(2.2 * scale, 0.5, 2.2 * scale), CFrame.new(position), color, Enum.PartType.Block)
+	tweenService:Create(beam, TweenInfo.new(0.32, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+		Size = Vector3.new(0.2, 18 * scale, 0.2),
+		CFrame = CFrame.new(position + Vector3.new(0, 7 * scale, 0)),
+		Transparency = 1,
+	}):Play()
+	task.delay(0.36, beam.Destroy, beam)
+	CompLarper.fpsShockwave(position, scale * 0.6)
+end
+
+---Cubes that wind up and away in a spiral.
+---@param position Vector3
+---@param scale number
+function CompLarper.fpsSpiral(position, scale)
+	local color = CompLarper.fpsColor()
+	local cubes = {}
+	for index = 1, 10 do
+		cubes[index] = CompLarper.fpsPart(Vector3.one * 0.4 * scale, CFrame.new(position), color, Enum.PartType.Block)
+	end
+
+	local started = os.clock()
+	task.spawn(function()
+		while true do
+			local alpha = (os.clock() - started) / 0.45
+			if alpha >= 1 then
+				break
+			end
+
+			for index, cube in ipairs(cubes) do
+				local angle = index * 0.63 + alpha * 4.5
+				local radius = (0.8 + alpha * 4) * scale
+				cube.CFrame = CFrame.new(position + Vector3.new(math.cos(angle) * radius, alpha * 5 * scale, math.sin(angle) * radius))
+				cube.Transparency = 0.1 + alpha * 0.9
+				cube.Size = Vector3.one * 0.4 * scale * (1 - alpha * 0.8)
+			end
+
+			task.wait()
+		end
+
+		for _, cube in ipairs(cubes) do
+			cube:Destroy()
+		end
+	end)
+end
+
+---An anime sparkle: a cross that faces the camera and snaps shut.
+---@param position Vector3
+---@param scale number
+function CompLarper.fpsCross(position, scale)
+	local color = CompLarper.fpsColor()
+	local camera = workspace.CurrentCamera
+	local base = CFrame.lookAt(position, camera and camera.CFrame.Position or position + Vector3.zAxis)
+	for index = 1, 2 do
+		local cframe = base * CFrame.Angles(0, 0, math.rad(index == 1 and 0 or 90) + math.rad(25))
+		local arm = CompLarper.fpsPart(Vector3.new(9 * scale, 0.3, 0.3), cframe, index == 1 and color or Color3.new(1, 1, 1), Enum.PartType.Block)
+		tweenService:Create(arm, TweenInfo.new(0.28, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {
+			Size = Vector3.new(0.05, 0.05, 0.05),
+			Transparency = 1,
+		}):Play()
+		task.delay(0.32, arm.Destroy, arm)
+	end
+end
+
+---Blocky shards that fall apart, a glitchy hit.
+---@param position Vector3
+---@param scale number
+function CompLarper.fpsGlitch(position, scale)
+	local color = CompLarper.fpsColor()
+	for index = 1, 7 do
+		local size = (0.5 + math.random() * 1.1) * scale
+		local offset = Vector3.new(math.random() - 0.5, math.random() - 0.5, math.random() - 0.5) * 5 * scale
+		local cube = CompLarper.fpsPart(Vector3.new(size, size * (0.3 + math.random()), size), CFrame.new(position + offset), index % 2 == 0 and Color3.new(1, 1, 1) or color, Enum.PartType.Block)
+		tweenService:Create(cube, TweenInfo.new(0.1 + math.random() * 0.2, Enum.EasingStyle.Linear), {
+			CFrame = CFrame.new(position + offset * 1.6),
+			Transparency = 1,
+		}):Play()
+		task.delay(0.35, cube.Destroy, cube)
+	end
+end
+
+---Chunky grid lines on the ground around you, flat and low detail on purpose.
+function CompLarper.fpsGround()
+	local fps = CompLarper.fps
+	if not (fps.flags.ground and fps.folder and fps.folder.Parent) then
+		return
+	end
+
+	local character, root = getMe()
+	if not root then
+		return
+	end
+
+	local spacing, half = 10, 7
+	if not fps.grid then
+		fps.grid = { x = {}, z = {}, key = "" }
+		for index = 1, half * 2 + 1 do
+			local lineX = CompLarper.fpsPart(Vector3.new(spacing * (half * 2), 0.06, 0.35), CFrame.new(0, -1000, 0), COLORS.accent, Enum.PartType.Block)
+			local lineZ = CompLarper.fpsPart(Vector3.new(0.35, 0.06, spacing * (half * 2)), CFrame.new(0, -1000, 0), COLORS.accent, Enum.PartType.Block)
+			lineX.Material, lineZ.Material = Enum.Material.SmoothPlastic, Enum.Material.SmoothPlastic
+			lineX.Transparency, lineZ.Transparency = 0.45, 0.45
+			fps.grid.x[index], fps.grid.z[index] = lineX, lineZ
+		end
+	end
+
+	local now = os.clock()
+	if now - (fps.lastGround or 0) < 0.1 then
+		return
+	end
+	fps.lastGround = now
+
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	params.FilterDescendantsInstances = { character, fps.folder }
+	local hit = workspace:Raycast(root.Position, Vector3.new(0, -40, 0), params)
+	local height = (hit and hit.Position.Y or root.Position.Y - 3) + 0.08
+
+	local centerX = math.floor(root.Position.X / spacing + 0.5) * spacing
+	local centerZ = math.floor(root.Position.Z / spacing + 0.5) * spacing
+	local key = string.format("%d,%d,%.1f", centerX, centerZ, height)
+	if key == fps.grid.key then
+		return
+	end
+	fps.grid.key = key
+
+	for index = 1, half * 2 + 1 do
+		local offset = (index - half - 1) * spacing
+		fps.grid.x[index].CFrame = CFrame.new(centerX, height, centerZ + offset)
+		fps.grid.z[index].CFrame = CFrame.new(centerX + offset, height, centerZ)
+		fps.grid.x[index].Color = COLORS.accent
+		fps.grid.z[index].Color = COLORS.accent
+	end
+end
+
 ---Play the chosen burst style.
 ---@param position Vector3
 function CompLarper.fpsBurst(position)
@@ -7283,15 +7488,24 @@ function CompLarper.fpsBurst(position)
 	local scale = Settings.fpsVfxSize / 100
 	local style = Settings.fpsVfxStyle
 	if style == "Random" then
-		style = ({ "Burst", "Shockwave", "Slash", "Stars" })[math.random(1, 4)]
+		style = ({ "Burst", "Shockwave", "Slash", "Stars", "Pillar", "Spiral", "Cross", "Glitch" })[math.random(1, 8)]
 	end
 
+	CompLarper.fpsCore(position, scale)
 	if style == "Shockwave" then
 		CompLarper.fpsShockwave(position, scale)
 	elseif style == "Slash" then
 		CompLarper.fpsSlash(position, scale)
 	elseif style == "Stars" then
 		CompLarper.fpsStars(position, scale)
+	elseif style == "Pillar" then
+		CompLarper.fpsPillar(position, scale)
+	elseif style == "Spiral" then
+		CompLarper.fpsSpiral(position, scale)
+	elseif style == "Cross" then
+		CompLarper.fpsCross(position, scale)
+	elseif style == "Glitch" then
+		CompLarper.fpsGlitch(position, scale)
 	else
 		CompLarper.fpsShards(position, scale)
 	end
@@ -7300,7 +7514,7 @@ end
 ---Streaks that stay behind you while you dash.
 function CompLarper.fpsDashTrail()
 	local fps = CompLarper.fps
-	if not (Settings.fpsCustom and Settings.fpsDashTrail and fps.folder and fps.folder.Parent) then
+	if not (fps.flags.custom and Settings.fpsDashTrail and fps.folder and fps.folder.Parent) then
 		return
 	end
 
@@ -7339,7 +7553,7 @@ function CompLarper.fpsHook(humanoid)
 
 	local last = humanoid.Health
 	hooked[humanoid] = humanoid.HealthChanged:Connect(function(health)
-		if health < last - 0.5 and Settings.fpsCustom then
+		if health < last - 0.5 and CompLarper.fps.flags.custom then
 			local root = humanoid.RootPart or (humanoid.Parent and humanoid.Parent:FindFirstChild("HumanoidRootPart"))
 			if root then
 				CompLarper.fpsBurst(root.Position + Vector3.new(0, 1, 0))
@@ -7350,17 +7564,33 @@ function CompLarper.fpsHook(humanoid)
 	end)
 end
 
+---Map parts always, other players' models only on Extreme, never your own.
+---@param instance Instance
+---@return boolean
+function CompLarper.fpsStrippable(instance)
+	if not CompLarper.fpsIsCharacter(instance) then
+		return true
+	end
+
+	if not CompLarper.fps.flags.extreme then
+		return false
+	end
+
+	local own = localPlayer.Character
+	return not (own and instance:IsDescendantOf(own))
+end
+
 ---Apply the enabled boosts to one instance.
 ---@param instance Instance
 function CompLarper.fpsApply(instance)
 	local fps = CompLarper.fps
-	if instance.Parent == fps.folder or instance == fps.sky or instance == fps.atmosphere then
+	if instance.Parent == CompLarper.fx.folder or instance == fps.sky or instance == fps.atmosphere then
 		return
 	end
 
 	fps.count += 1
 
-	if Settings.fpsNoVfx then
+	if fps.flags.vfx then
 		local cut = fps.vfx[instance.ClassName]
 		if cut then
 			for property, value in pairs(cut) do
@@ -7370,18 +7600,18 @@ function CompLarper.fpsApply(instance)
 		end
 	end
 
-	if Settings.fpsCustom and instance:IsA("Humanoid") then
+	if fps.flags.custom and instance:IsA("Humanoid") then
 		CompLarper.fpsHook(instance)
 		return
 	end
 
-	if Settings.fpsSky and instance.Parent == lightingService and (instance:IsA("Sky") or instance:IsA("Atmosphere")) then
+	if fps.flags.sky and instance.Parent == lightingService and (instance:IsA("Sky") or instance:IsA("Atmosphere")) then
 		fps.moved[instance] = instance.Parent
 		instance.Parent = nil
 		return
 	end
 
-	if not Settings.fpsStrip then
+	if not fps.flags.strip then
 		return
 	end
 
@@ -7390,7 +7620,15 @@ function CompLarper.fpsApply(instance)
 	elseif instance:IsA("SurfaceAppearance") then
 		fps.moved[instance] = instance.Parent
 		instance.Parent = nil
-	elseif instance:IsA("BasePart") and not instance:IsA("Terrain") and not CompLarper.fpsIsCharacter(instance) then
+	elseif fps.flags.extreme and (instance:IsA("Shirt") or instance:IsA("Pants") or instance:IsA("ShirtGraphic")) then
+		if not (localPlayer.Character and instance:IsDescendantOf(localPlayer.Character)) then
+			CompLarper.fpsSet(instance, instance:IsA("Shirt") and "ShirtTemplate" or instance:IsA("Pants") and "PantsTemplate" or "Graphic", "")
+		end
+	elseif instance:IsA("BasePart") and not instance:IsA("Terrain") and CompLarper.fpsStrippable(instance) then
+		if fps.flags.extreme and instance.Parent and instance.Parent:IsA("Accessory") then
+			CompLarper.fpsSet(instance, "Transparency", 1)
+		end
+
 		CompLarper.fpsSet(instance, "Material", Enum.Material.SmoothPlastic)
 		CompLarper.fpsSet(instance, "Reflectance", 0)
 		CompLarper.fpsSet(instance, "CastShadow", false)
@@ -7415,7 +7653,7 @@ function CompLarper.fpsLighting()
 		end
 	end
 
-	if Settings.fpsSky then
+	if fps.flags.sky then
 		lightingService.Ambient = grey
 		lightingService.OutdoorAmbient = grey
 		lightingService.ColorShift_Top = Color3.new()
@@ -7453,7 +7691,7 @@ function CompLarper.fpsLighting()
 		end
 	end
 
-	if Settings.fpsStrip then
+	if fps.flags.strip then
 		lightingService.GlobalShadows = false
 	end
 end
@@ -7466,11 +7704,11 @@ function CompLarper.fpsStart()
 	fps.count = 0
 	local token = fps.token
 
-	fps.folder = newInstance("Folder", { Name = "FpsVfx" }, workspace.CurrentCamera or workspace)
+	fps.folder = CompLarper.vfxFolder()
 
 	CompLarper.fpsLighting()
 
-	if Settings.fpsStrip then
+	if fps.flags.strip then
 		pcall(function()
 			local terrain = workspace.Terrain
 			CompLarper.fpsSet(terrain, "Decoration", false)
@@ -7549,10 +7787,10 @@ function CompLarper.fpsStop()
 	end
 	table.clear(fps.moved)
 
-	for _, own in ipairs({ fps.sky, fps.atmosphere, fps.folder }) do
+	for _, own in ipairs({ fps.sky, fps.atmosphere }) do
 		pcall(own.Destroy, own)
 	end
-	fps.sky, fps.atmosphere, fps.folder = nil, nil, nil
+	fps.sky, fps.atmosphere, fps.folder, fps.grid = nil, nil, nil, nil
 
 	if fps.lighting then
 		for property, value in pairs(fps.lighting) do
@@ -7577,6 +7815,7 @@ end
 ---@param delta number
 function CompLarper.updateFps(delta)
 	local fps = CompLarper.fps
+	fps.flags = fps.presets[Settings.fpsPreset] or fps.presets.Off
 	local parts = {}
 	for index, key in ipairs(fps.keys) do
 		parts[index] = tostring(Settings[key])
@@ -7586,7 +7825,7 @@ function CompLarper.updateFps(delta)
 	if signature ~= fps.signature then
 		fps.signature = signature
 		CompLarper.fpsStop()
-		if Settings.fpsBoost then
+		if next(fps.flags) then
 			CompLarper.fpsStart()
 		end
 		return
@@ -7597,12 +7836,534 @@ function CompLarper.updateFps(delta)
 	end
 
 	CompLarper.fpsDashTrail()
+	CompLarper.fpsGround()
 
 	local now = os.clock()
 	if now - fps.lastLighting >= 1 then
 		fps.lastLighting = now
 		CompLarper.fpsLighting()
 	end
+end
+
+-- Extra VFX state.
+CompLarper.fx = {
+	folder = nil,
+	screen = nil,
+	combo = 0,
+	comboAt = 0,
+	blocking = false,
+	blockAt = 0,
+	checkAt = 0,
+	wasAir = false,
+	fallSpeed = 0,
+	lastHealth = nil,
+	emoting = false,
+	emoteStyle = "Sparkles",
+	emoteAt = 0,
+	emoteStartedAt = 0,
+	alive = 0,
+	petalAt = 0,
+	lineAt = 0,
+	outlines = {},
+}
+
+---The folder every custom effect part lives in.
+---@return Folder
+function CompLarper.vfxFolder()
+	local fx = CompLarper.fx
+	if not (fx.folder and fx.folder.Parent) then
+		fx.folder = newInstance("Folder", { Name = "FpsVfx" }, workspace.CurrentCamera or workspace)
+	end
+
+	return fx.folder
+end
+
+---The screen layer for flashes and speed lines.
+---@return ScreenGui
+function CompLarper.fxScreen()
+	local fx = CompLarper.fx
+	if not (fx.screen and fx.screen.Parent) then
+		fx.screen = newInstance("ScreenGui", {
+			Name = "FxScreen",
+			IgnoreGuiInset = true,
+			ResetOnSpawn = false,
+			DisplayOrder = -5,
+			ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+		})
+		fx.screen.Parent = (gethui and gethui()) or coreGuiService
+	end
+
+	return fx.screen
+end
+
+---Ground height under a position, ignoring characters and effects.
+---@param position Vector3
+---@param extra Instance?
+---@return number
+function CompLarper.fxGround(position, extra)
+	local character = getMe()
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	params.FilterDescendantsInstances = { CompLarper.vfxFolder(), character, extra }
+	local hit = workspace:Raycast(position, Vector3.new(0, -30, 0), params)
+	return hit and hit.Position.Y + 0.06 or position.Y - 3
+end
+
+---Fade the whole screen with a colour for a moment.
+---@param color Color3
+---@param strength number
+function CompLarper.fxPulse(color, strength)
+	local frame = newInstance("Frame", {
+		Size = UDim2.fromScale(1, 1),
+		BackgroundColor3 = color,
+		BackgroundTransparency = 1 - strength,
+		BorderSizePixel = 0,
+	}, CompLarper.fxScreen())
+	tweenService:Create(frame, TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { BackgroundTransparency = 1 }):Play()
+	task.delay(0.22, frame.Destroy, frame)
+end
+
+---A word or symbol that floats up from a point.
+---@param position Vector3
+---@param text string
+---@param color Color3
+---@param size number
+---@param rise number
+---@param life number
+function CompLarper.fxPopup(position, text, color, size, rise, life)
+	local part = newInstance("Part", {
+		Anchored = true,
+		CanCollide = false,
+		CanQuery = false,
+		CanTouch = false,
+		Transparency = 1,
+		Size = Vector3.one * 0.2,
+		CFrame = CFrame.new(position),
+	}, CompLarper.vfxFolder())
+	local board = newInstance("BillboardGui", { Adornee = part, AlwaysOnTop = true, Size = UDim2.fromOffset(90, 50), LightInfluence = 0 }, part)
+	local label = newInstance("TextLabel", {
+		Size = UDim2.fromScale(1, 1),
+		BackgroundTransparency = 1,
+		Text = text,
+		TextColor3 = color,
+		TextStrokeTransparency = 0.3,
+		Font = Enum.Font.GothamBlack,
+		TextSize = size,
+	}, board)
+
+	local info = TweenInfo.new(life, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+	tweenService:Create(part, info, { CFrame = CFrame.new(position + Vector3.new(0, rise, 0)) }):Play()
+	tweenService:Create(label, info, { TextTransparency = 1, TextStrokeTransparency = 1 }):Play()
+	task.delay(life + 0.05, part.Destroy, part)
+end
+
+---Cracks that spread over the ground and fade.
+---@param position Vector3
+---@param character Instance?
+function CompLarper.fxCracks(position, character)
+	local height = CompLarper.fxGround(position, character)
+	local color = CompLarper.fpsColor()
+	local fade = TweenInfo.new(0.7, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+	for index = 1, 7 do
+		local angle = index * (math.pi * 2 / 7) + math.random() * 0.5
+		local length = 4 + math.random() * 5
+		local cframe = CFrame.new(position.X, height, position.Z) * CFrame.Angles(0, angle, 0) * CFrame.new(0, 0, -length / 2)
+		local dark = CompLarper.fpsPart(Vector3.new(0.35, 0.05, length), cframe, Color3.fromRGB(20, 20, 20), Enum.PartType.Block)
+		dark.Material = Enum.Material.SmoothPlastic
+		dark.Transparency = 0.05
+		local glow = CompLarper.fpsPart(Vector3.new(0.12, 0.06, length), cframe * CFrame.new(0, 0.01, 0), color, Enum.PartType.Block)
+		task.delay(0.2, function()
+			if dark.Parent then
+				tweenService:Create(dark, fade, { Transparency = 1 }):Play()
+				tweenService:Create(glow, fade, { Transparency = 1 }):Play()
+			end
+		end)
+		task.delay(1, dark.Destroy, dark)
+		task.delay(1, glow.Destroy, glow)
+	end
+end
+
+---Effects for a hit you landed on someone.
+---@param position Vector3
+---@param character Instance?
+function CompLarper.fxHit(position, character)
+	local fx = CompLarper.fx
+	local now = os.clock()
+	fx.combo = (now - fx.comboAt < 1.6) and fx.combo + 1 or 1
+	fx.comboAt = now
+
+	if Settings.fxFlash then
+		CompLarper.fxPulse(Color3.new(1, 1, 1), 0.16)
+	end
+
+	if Settings.fxCombo then
+		CompLarper.fxPopup(position + Vector3.new(0, 4, 0), fx.combo > 1 and ("x" .. fx.combo) or "HIT", CompLarper.fpsColor(), math.min(20 + fx.combo * 2, 40), 3, 0.7)
+	end
+
+	if Settings.fxCracks then
+		CompLarper.fxCracks(position, character)
+	end
+end
+
+---Ghost copies of your character that fade where you were.
+function CompLarper.fxAfterimage()
+	local character = getMe()
+	if not character then
+		return
+	end
+
+	local color = CompLarper.fpsColor()
+	local fade = TweenInfo.new(0.4, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+	local made = 0
+	for _, part in ipairs(character:GetDescendants()) do
+		if made >= 18 then
+			break
+		end
+
+		if part:IsA("BasePart") and part.Name ~= "HumanoidRootPart" and part.Transparency < 0.9 then
+			made += 1
+			local shape = part:IsA("Part") and part.Shape or Enum.PartType.Block
+			local ghost = CompLarper.fpsPart(part.Size, part.CFrame, color, shape)
+			ghost.Transparency = 0.55
+			tweenService:Create(ghost, fade, { Transparency = 1 }):Play()
+			task.delay(0.45, ghost.Destroy, ghost)
+		end
+	end
+end
+
+---Effects for your own dash.
+function CompLarper.fxDash()
+	local _, root, humanoid = getMe()
+	if not root then
+		return
+	end
+
+	if Settings.fxDashPop then
+		local feet = Vector3.new(root.Position.X, CompLarper.fxGround(root.Position), root.Position.Z)
+		CompLarper.fpsShockwave(feet, 0.55)
+		CompLarper.fpsCore(feet + Vector3.new(0, 1, 0), 0.5)
+	end
+
+	if Settings.fxAfterimage then
+		for index = 0, 3 do
+			task.delay(index * 0.06, CompLarper.fxAfterimage)
+		end
+	end
+end
+
+---A ring of dust when you land from a fall.
+---@param position Vector3
+function CompLarper.fxDust(position)
+	local height = CompLarper.fxGround(position)
+	local fade = TweenInfo.new(0.5, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+	for index = 1, 10 do
+		local angle = index * (math.pi * 2 / 10)
+		local start = Vector3.new(position.X, height + 0.3, position.Z)
+		local puff = CompLarper.fpsPart(Vector3.one * 0.6, CFrame.new(start), Color3.fromRGB(215, 215, 215), Enum.PartType.Ball)
+		puff.Material = Enum.Material.SmoothPlastic
+		puff.Transparency = 0.35
+		tweenService:Create(puff, fade, {
+			CFrame = CFrame.new(start + Vector3.new(math.cos(angle) * 6, 0.8, math.sin(angle) * 6)),
+			Size = Vector3.one * 2,
+			Transparency = 1,
+		}):Play()
+		task.delay(0.55, puff.Destroy, puff)
+	end
+end
+
+---A shield bubble when you start blocking, bigger when it is a timed block.
+---@param root BasePart
+---@param perfect boolean
+function CompLarper.fxBlock(root, perfect)
+	local color = perfect and Color3.new(1, 1, 1) or CompLarper.fpsColor()
+	local bubble = CompLarper.fpsPart(Vector3.one * 6, root.CFrame, color, Enum.PartType.Ball)
+	bubble.Transparency = perfect and 0.45 or 0.7
+	tweenService:Create(bubble, TweenInfo.new(0.35, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+		Size = Vector3.one * (perfect and 13 or 9),
+		Transparency = 1,
+	}):Play()
+	task.delay(0.4, bubble.Destroy, bubble)
+
+	if perfect then
+		CompLarper.fxPulse(Color3.new(1, 1, 1), 0.12)
+		CompLarper.fpsShards(root.Position, 1.2)
+		CompLarper.fpsCore(root.Position, 1.2)
+	end
+end
+
+---Pulse a coloured outline on someone who is attacking.
+---@param character Model
+---@param color Color3
+---@param duration number
+function CompLarper.fxOutline(character, color, duration)
+	local fx = CompLarper.fx
+	local old = fx.outlines[character]
+	if old then
+		old:Destroy()
+	end
+
+	local outline = newInstance("Highlight", {
+		Adornee = character,
+		FillTransparency = 1,
+		OutlineColor = color,
+		OutlineTransparency = 0,
+		DepthMode = Enum.HighlightDepthMode.AlwaysOnTop,
+	}, CompLarper.vfxFolder())
+	fx.outlines[character] = outline
+	tweenService:Create(outline, TweenInfo.new(0.16, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true), { OutlineTransparency = 0.75 }):Play()
+	task.delay(duration, function()
+		if fx.outlines[character] == outline then
+			fx.outlines[character] = nil
+		end
+		outline:Destroy()
+	end)
+end
+
+---Rings that close in on your feet when a big move is coming.
+function CompLarper.fxWarnRing()
+	local _, root = getMe()
+	if not root then
+		return
+	end
+
+	local height = CompLarper.fxGround(root.Position)
+	for index = 0, 1 do
+		task.delay(index * 0.22, function()
+			local ring = CompLarper.fpsPart(Vector3.new(0.2, 16, 16), CFrame.new(root.Position.X, height, root.Position.Z) * CFrame.Angles(0, 0, math.rad(90)), Color3.fromRGB(255, 70, 70), Enum.PartType.Cylinder)
+			ring.Transparency = 0.2
+			tweenService:Create(ring, TweenInfo.new(0.3, Enum.EasingStyle.Quad, Enum.EasingDirection.In), { Size = Vector3.new(0.2, 5, 5), Transparency = 0.8 }):Play()
+			task.delay(0.34, ring.Destroy, ring)
+		end)
+	end
+end
+
+---One edge streak for the speed lines.
+function CompLarper.fxSpeedLine()
+	local left = math.random() < 0.5
+	local y = 0.08 + math.random() * 0.84
+	local width = 0.08 + math.random() * 0.1
+	local startX = left and 0.0 or 1 - width
+	local line = newInstance("Frame", {
+		Position = UDim2.fromScale(startX, y),
+		Size = UDim2.new(width, 0, 0, 2),
+		BackgroundColor3 = Color3.new(1, 1, 1),
+		BackgroundTransparency = 0.45,
+		BorderSizePixel = 0,
+	}, CompLarper.fxScreen())
+	tweenService:Create(line, TweenInfo.new(0.22, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {
+		Position = UDim2.fromScale(left and 0.3 or 0.7 - width, y),
+		BackgroundTransparency = 1,
+	}):Play()
+	task.delay(0.25, line.Destroy, line)
+end
+
+---One tick of the emote effect around the character.
+---@param root BasePart
+---@param style string
+function CompLarper.fxEmoteTick(root, style)
+	local fx = CompLarper.fx
+	local position = root.Position
+	local feet = Vector3.new(position.X, position.Y - 2.5, position.Z)
+
+	if style == "Rings" then
+		local ring = CompLarper.fpsPart(Vector3.new(0.15, 3, 3), CFrame.new(feet) * CFrame.Angles(0, 0, math.rad(90)), CompLarper.fpsColor(), Enum.PartType.Cylinder)
+		tweenService:Create(ring, TweenInfo.new(1, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+			CFrame = CFrame.new(feet + Vector3.new(0, 7, 0)) * CFrame.Angles(0, 0, math.rad(90)),
+			Size = Vector3.new(0.15, 6, 6),
+			Transparency = 1,
+		}):Play()
+		task.delay(1.05, ring.Destroy, ring)
+	elseif style == "Hearts" or style == "Notes" then
+		local symbols = style == "Hearts" and { "♥" } or { "♪", "♫" }
+		local colors = style == "Hearts" and { Color3.fromRGB(255, 110, 170), Color3.fromRGB(255, 70, 110) } or { Color3.fromRGB(120, 220, 255), Color3.fromRGB(255, 220, 120) }
+		local offset = Vector3.new((math.random() - 0.5) * 4, 1 + math.random(), (math.random() - 0.5) * 4)
+		CompLarper.fxPopup(position + offset, symbols[math.random(1, #symbols)], colors[math.random(1, #colors)], 30, 5, 1.3)
+	elseif style == "Fireflies" then
+		local start = position + Vector3.new((math.random() - 0.5) * 8, math.random() * 3 - 1, (math.random() - 0.5) * 8)
+		local fly = CompLarper.fpsPart(Vector3.one * 0.35, CFrame.new(start), Color3.fromRGB(200, 255, 120), Enum.PartType.Ball)
+		tweenService:Create(fly, TweenInfo.new(2, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut), {
+			CFrame = CFrame.new(start + Vector3.new((math.random() - 0.5) * 4, 2 + math.random() * 2, (math.random() - 0.5) * 4)),
+			Transparency = 1,
+		}):Play()
+		task.delay(2.05, fly.Destroy, fly)
+	else
+		for _ = 1, 2 do
+			local angle = math.random() * math.pi * 2
+			local radius = 2.2 + math.random()
+			local start = feet + Vector3.new(math.cos(angle) * radius, 0, math.sin(angle) * radius)
+			local spark = CompLarper.fpsPart(Vector3.one * 0.4, CFrame.new(start), math.random() < 0.5 and CompLarper.fpsColor() or Color3.new(1, 1, 1), Enum.PartType.Ball)
+			tweenService:Create(spark, TweenInfo.new(0.9, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+				CFrame = CFrame.new(start + Vector3.new(-math.sin(angle) * 1.5, 6.5, math.cos(angle) * 1.5)),
+				Size = Vector3.one * 0.05,
+				Transparency = 1,
+			}):Play()
+			task.delay(0.95, spark.Destroy, spark)
+		end
+	end
+end
+
+---One drifting particle of the ambient weather.
+---@param root BasePart
+---@param kind string
+function CompLarper.fxAmbientSpawn(root, kind)
+	local fx = CompLarper.fx
+	if fx.alive >= 30 then
+		return
+	end
+
+	local center = root.Position
+	local drift = Vector3.new((math.random() - 0.5) * 80, 0, (math.random() - 0.5) * 80)
+	local part, goal, life
+	if kind == "Embers" then
+		local start = center + drift + Vector3.new(0, -4, 0)
+		part = CompLarper.fpsPart(Vector3.one * 0.3, CFrame.new(start), Color3.fromRGB(255, 150 + math.random(0, 60), 60), Enum.PartType.Ball)
+		goal = CFrame.new(start + Vector3.new((math.random() - 0.5) * 8, 22, (math.random() - 0.5) * 8))
+		life = 3.5
+	else
+		local start = center + drift + Vector3.new(0, 24, 0)
+		local snow = kind == "Snow"
+		part = CompLarper.fpsPart(snow and Vector3.one * 0.35 or Vector3.new(0.5, 0.05, 0.35), CFrame.new(start) * CFrame.Angles(math.random() * 6, math.random() * 6, 0), snow and Color3.new(1, 1, 1) or Color3.fromRGB(255, 160, 205), snow and Enum.PartType.Ball or Enum.PartType.Block)
+		goal = CFrame.new(start + Vector3.new((math.random() - 0.5) * 14, -28, (math.random() - 0.5) * 14)) * CFrame.Angles(math.random() * 6, math.random() * 6, math.random() * 6)
+		life = snow and 6 or 5
+	end
+
+	part.Transparency = 0.2
+	fx.alive += 1
+	tweenService:Create(part, TweenInfo.new(life, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut), { CFrame = goal, Transparency = 1 }):Play()
+	task.delay(life + 0.05, function()
+		fx.alive -= 1
+		part:Destroy()
+	end)
+end
+
+---Route a combat event to its effects. Never lets an effect error reach the combat code.
+---@param name string
+---@param first any
+---@param second any
+function CompLarper.fxEvent(name, first, second)
+	pcall(function()
+		if name == "dash" then
+			CompLarper.fxDash()
+		elseif name == "hurt" then
+			local humanoid, character = first, second
+			local _, myRoot = getMe()
+			local root = character:FindFirstChild("HumanoidRootPart")
+			if myRoot and root and os.clock() - (CompLarper.lastM1At or 0) < 0.6 and (root.Position - myRoot.Position).Magnitude <= 16 then
+				CompLarper.fxHit(root.Position, character)
+			end
+		elseif name == "threat" then
+			local ctx, entry = first, second
+			if not (entry.threat and ctx.root) then
+				return
+			end
+
+			if Settings.fxOutline and ctx.root.Parent then
+				local color = ctx.kind == "UPPERCUT" and Color3.fromRGB(255, 60, 60) or Color3.fromRGB(255, 160, 60)
+				CompLarper.fxOutline(ctx.root.Parent, color, math.clamp(entry.length or 0.7, 0.3, 1.2))
+			end
+
+			if Settings.fxWarnRing and (ctx.kind == "UPPERCUT" or ctx.kind == "BARRAGE") and ctx.distance <= 30 then
+				CompLarper.fxWarnRing()
+			end
+		end
+	end)
+end
+
+---Per frame: the effects that watch you instead of a combat event.
+---@param delta number
+function CompLarper.updateFx(delta)
+	local fx = CompLarper.fx
+	local character, root, humanoid = getMe()
+	if not (character and root and humanoid) then
+		fx.lastHealth = nil
+		return
+	end
+
+	local now = os.clock()
+	local any = Settings.fxFlash or Settings.fxBlock or Settings.fxDust or Settings.fxSpeedLines or Settings.fxEmote or Settings.fxAmbient ~= "Off"
+	if not any then
+		fx.lastHealth = humanoid.Health
+		return
+	end
+
+	-- Red flash when you take damage.
+	if Settings.fxFlash and fx.lastHealth and humanoid.Health < fx.lastHealth - 1 then
+		CompLarper.fxPulse(Color3.fromRGB(255, 50, 50), 0.22)
+	end
+	fx.lastHealth = humanoid.Health
+
+	-- Shield bubble on a new block, bigger when an attack is close.
+	if Settings.fxBlock and now - fx.checkAt >= 0.05 then
+		fx.checkAt = now
+		local blocking = isBlocking(character)
+		if blocking and not fx.blocking and now - fx.blockAt > 0.2 then
+			fx.blockAt = now
+			local perfect = false
+			for _, entry in pairs(moves) do
+				if entry.root and entry.root.Parent and (entry.root.Position - root.Position).Magnitude < 14 then
+					perfect = true
+					break
+				end
+			end
+			CompLarper.fxBlock(root, perfect)
+		end
+		fx.blocking = blocking
+	end
+
+	-- Dust on a hard landing.
+	local air = humanoid.FloorMaterial == Enum.Material.Air
+	if air then
+		fx.fallSpeed = math.min(fx.fallSpeed, root.AssemblyLinearVelocity.Y)
+	else
+		if fx.wasAir and fx.fallSpeed < -22 and Settings.fxDust then
+			CompLarper.fxDust(root.Position)
+		end
+		fx.fallSpeed = 0
+	end
+	fx.wasAir = air
+
+	-- Streaks at the screen edge while you move fast.
+	if Settings.fxSpeedLines and now - fx.lineAt >= 0.03 and (root.AssemblyLinearVelocity * Vector3.new(1, 0, 1)).Magnitude > 45 then
+		fx.lineAt = now
+		CompLarper.fxSpeedLine()
+	end
+
+	-- Emotes: the game marks them with a DoingEmote child.
+	local emoting = Settings.fxEmote and character:FindFirstChild("DoingEmote") ~= nil
+	if emoting and not fx.emoting then
+		fx.emoteStartedAt = now
+		fx.emoteStyle = Settings.fxEmoteStyle
+		if fx.emoteStyle == "Random" then
+			fx.emoteStyle = ({ "Sparkles", "Rings", "Hearts", "Notes", "Fireflies" })[math.random(1, 5)]
+		end
+
+		local feet = Vector3.new(root.Position.X, root.Position.Y - 2.5, root.Position.Z)
+		CompLarper.fpsShockwave(feet, 0.7)
+		CompLarper.fpsCore(feet + Vector3.new(0, 1, 0), 0.7)
+	end
+	fx.emoting = emoting
+
+	if emoting and now - fx.emoteAt >= (fx.emoteStyle == "Rings" and 0.35 or 0.14) then
+		fx.emoteAt = now
+		CompLarper.fxEmoteTick(root, fx.emoteStyle)
+	end
+
+	-- Falling petals, rising embers or snow.
+	local ambient = Settings.fxAmbient
+	if ambient ~= "Off" and now - fx.petalAt >= 0.2 then
+		fx.petalAt = now
+		CompLarper.fxAmbientSpawn(root, ambient)
+	end
+end
+
+---Remove every custom effect.
+function CompLarper.fxStop()
+	local fx = CompLarper.fx
+	for _, own in ipairs({ fx.folder, fx.screen }) do
+		pcall(own.Destroy, own)
+	end
+	fx.folder, fx.screen = nil, nil
+	table.clear(fx.outlines)
 end
 
 ---Per frame steps in the order they must run.
@@ -7619,6 +8380,7 @@ local STEPS = {
 	"updateWakeup",
 	"updateBackground",
 	"updateFps",
+	"updateFx",
 	"updateIsland",
 	"updateBlockController",
 	"resyncBlock",
@@ -7662,6 +8424,7 @@ end
 function CompLarper.detach()
 	CompLarper.stopPattern()
 	CompLarper.fpsStop()
+	CompLarper.fxStop()
 	-- Flush pending settings, but never before they were loaded.
 	if UI.snapshot then
 		UI.saveAccumulator = 3
