@@ -196,7 +196,6 @@ local Settings = {
 	blockPredict = true,
 	blockApproach = 0.25,
 	blockPingTail = true,
-	catchRetry = true,
 	catchPreFace = true,
 	catchSkipBlock = true,
 	autoTune = true,
@@ -228,7 +227,6 @@ local Settings = {
 	catchEnabled = false,
 	catchVisual = true,
 	catchFace = true,
-	catchYield = true,
 	punishUppercut = false,
 	hitCounter = true,
 	dangerAlert = true,
@@ -239,7 +237,7 @@ local Settings = {
 	lowHealthSafe = false,
 	lowHealthPct = 30,
 	punishReblock = true,
-	catchReblock = true,
+	strictBlock = true,
 	catchRecover = 0.3,
 	catchReblockTime = 0.45,
 	catchPing = true,
@@ -1179,7 +1177,14 @@ local function updateLock(myRoot, snap)
 
 	-- Aim where the target will be once our input reaches the server.
 	local lead = (Settings.catchPing and getLead() or 0) + 0.03
-	local predicted = lockState.root.Position + lockState.root.AssemblyLinearVelocity * lead
+	local velocity = lockState.root.AssemblyLinearVelocity
+	if lockState.velocity and os.clock() - (lockState.velocityAt or 0) < 0.15 then
+		-- The catch knows the dash speed and when the M1 lands, so aim at that point.
+		velocity = lockState.velocity
+		lead = lockState.lead or lead
+	end
+
+	local predicted = lockState.root.Position + velocity * lead
 	local direction = (predicted - myRoot.Position) * Vector3.new(1, 0, 1)
 	if direction.Magnitude < 0.1 then
 		return
@@ -1417,7 +1422,8 @@ function CompLarper.updateFront(entry, myRoot)
 	if not aimed and look.Magnitude > 0.1 and distance > 0.1 then
 		local along = look.Unit:Dot(offset)
 		local lateral = math.sqrt(math.max(distance * distance - along * along, 0))
-		aimed = along > 0 and lateral <= Settings.frontLane
+		-- Their facing replicates late at the start of a dash, so a wide cone toward us counts too.
+		aimed = along > 0 and (lateral <= Settings.frontLane or look.Unit:Dot(offset.Unit) >= 0.75)
 	end
 
 	if aimed then
@@ -1442,16 +1448,23 @@ function CompLarper.updateFront(entry, myRoot)
 		closing = (oldest.distance - distance) / (now - oldest.t)
 	end
 
+	-- Closing in at dash speed means it is coming at us, whatever their replicated facing says.
+	if not aimed and closing >= 35 then
+		aimed = true
+		entry.aimedAt = now
+	end
+
 	if aimed then
 		entry.peakSpeed = math.max(entry.peakSpeed or 0, closing)
 	end
 
 	-- Seconds until the dash is inside hit range; assume a fast dash until one is measured.
-	local speed = math.max(closing, dashSpeeds.FRONT or 0, 40)
+	-- A bullet dash covers the lane in a blink: assume a fast one until a real speed is learned.
+	local speed = math.max(closing, dashSpeeds.FRONT or 0, 90)
 	local eta = math.max(distance - Settings.predictReach, 0) / speed
 
 	if not entry.holding then
-		if entry.rolled and aimed and eta <= getLead() + Settings.frontLead - entry.slop and holdBlock() then
+		if entry.rolled and aimed and eta <= getLead() + Settings.frontLead + 0.1 - entry.slop and holdBlock() then
 			entry.holding = true
 
 			-- Face them so the block covers the hit.
@@ -1488,6 +1501,7 @@ function CompLarper.enemySwinging(root)
 end
 
 function CompLarper.onDashEnded(entry, silent)
+	local wasHolding = entry.holding
 	if entry.holding then
 		entry.holding = false
 
@@ -1496,6 +1510,11 @@ function CompLarper.onDashEnded(entry, silent)
 			requestBlock(Settings.frontTail)
 		end
 		releaseBlock()
+	end
+
+	-- They may hold the M1 back a beat after the dash: stay blocking while they stay on us.
+	if wasHolding and not silent and entry.kind == "FRONT" and entry.root.Parent and not Settings.frontM1 then
+		CompLarper.frontGuard = { root = entry.root, expires = os.clock() + Settings.frontTail + 0.6 }
 	end
 
 	if silent or entry.kind ~= "FRONT" or not Settings.frontM1 or not entry.rolled or not entry.root.Parent then
@@ -1536,6 +1555,23 @@ local function untrackDash(track, silent)
 		CompLarper.onDashEnded(entry, silent)
 	end
 	dashes[track] = nil
+end
+
+---Seconds from now until a catch M1 lands: the round trip, the M1 startup and what Auto Tune learned.
+---@return number
+function CompLarper.catchLookahead()
+	return (Settings.catchPing and getLead() or 0) + Settings.catchOffset + CompLarper.tuneValue("catchBonus") + (Settings.dashPredictor and Settings.predictLead or 0)
+end
+
+---The flat direction a dash animation moves the enemy, from the way they face.
+---@param root BasePart
+---@param kind string
+---@return Vector3?
+function CompLarper.dashDirection(root, kind)
+	local cframe = root.CFrame
+	local direction = (kind == "RIGHT" and cframe.RightVector) or (kind == "LEFT" and -cframe.RightVector) or (kind == "BACK" and -cframe.LookVector) or nil
+	local flat = direction and Vector3.new(direction.X, 0, direction.Z)
+	return flat and flat.Magnitude > 0.1 and flat.Unit or nil
 end
 
 ---Start tracking a dash in range.
@@ -1632,6 +1668,18 @@ local function onDashTrack(ctx)
 		-- A cancel moves away from us, so judge where they will be when the M1 lands.
 		if kind == "BACK" then
 			flat += (dashSpeeds.BACK or Settings.catchSpeed) * math.clamp(getLead() + Settings.catchOffset, 0, 0.4)
+		end
+
+		-- A side dash is judged by where they will be when the M1 lands, not where they stand now.
+		if kind ~= "BACK" and myRoot then
+			local direction = CompLarper.dashDirection(ctx.root, kind)
+			local lookahead = CompLarper.catchLookahead()
+			local duration = ctx.track.Length > 0 and ctx.track.Length or 0.4
+			local travel = math.min(lookahead, math.max(duration - ctx.t0, 0))
+			local theirs = direction and direction * (dashSpeeds[kind] or Settings.catchSpeed) or Vector3.zero
+			local ours = myRoot.AssemblyLinearVelocity * Vector3.new(1, 0, 1)
+			local future = Vector3.new(-ctx.offset.X, 0, -ctx.offset.Z) + theirs * travel - ours * lookahead
+			flat = future.Magnitude + math.min(reach * 0.08, 1)
 		end
 
 		if autoM1 and myRoot and flat <= reach + (entry.armed and 2 or 0) and not (Settings.counterBait and isCountering(ctx.character)) and not (Settings.catchSkipBlock and kind ~= "BACK" and isBlocking(ctx.character)) then
@@ -1855,6 +1903,25 @@ function CompLarper.updateDashes()
 		return
 	end
 
+	-- After a front dash ends on us, keep block up while they stay close and facing us.
+	local guard = CompLarper.frontGuard
+	if guard then
+		local now = os.clock()
+		local keep = false
+		local ownM1 = math.max(CompLarper.lastM1At or 0, Bot.selfLastM1 or 0)
+		if guard.root.Parent and now < guard.expires and now - ownM1 > 0.3 then
+			local offset = (myRoot.Position - guard.root.Position) * Vector3.new(1, 0, 1)
+			local look = guard.root.CFrame.LookVector * Vector3.new(1, 0, 1)
+			keep = offset.Magnitude > 0.1 and offset.Magnitude <= Settings.blockRange + 2 and look.Magnitude > 0.1 and look.Unit:Dot(offset.Unit) >= 0.3
+		end
+
+		if keep then
+			requestBlock(0.15)
+		else
+			CompLarper.frontGuard = nil
+		end
+	end
+
 	-- Lead the M1 by half the ping so it lands on time.
 	local lead = Settings.catchPing and (getLead() / 2) or 0
 	Bot.anticipate(myRoot)
@@ -1958,7 +2025,7 @@ function CompLarper.updateDashes()
 
 		-- The animation we see is half a ping old and our M1 takes half a ping to
 		-- arrive, so look a full ping ahead, plus the M1's own startup (the offset).
-		local lookahead = (Settings.catchPing and getLead() or 0) + Settings.catchOffset + CompLarper.tuneValue("catchBonus") + (Settings.dashPredictor and Settings.predictLead or 0)
+		local lookahead = CompLarper.catchLookahead()
 		local relativeVelocity = (velocity - myRoot.AssemblyLinearVelocity) * Vector3.new(1, 0, 1)
 
 		-- A dash stops, so never predict movement past its end.
@@ -1968,6 +2035,13 @@ function CompLarper.updateDashes()
 		local sideDash = entry.kind == "RIGHT" or entry.kind == "LEFT"
 		local remainingDash = math.max(duration - elapsed, 0)
 		local armBonus = entry.armed and 2 or 0
+
+		-- Aim the lock along the dash path; a replicated velocity can be stale in the middle of a dash.
+		if lockState and lockState.root == entry.root then
+			lockState.velocity = Vector3.new(velocity.X, 0, velocity.Z)
+			lockState.lead = math.min(lookahead, remainingDash)
+			lockState.velocityAt = now
+		end
 
 		-- Predictor: walk the whole dash path. M1 if they will be in reach, block if they
 		-- will only get near enough to hit us, and send it a ping early.
@@ -2050,18 +2124,25 @@ function CompLarper.updateDashes()
 		-- inside hit reach. A target already inside reach gets hit at once.
 		local autoM1 = ((entry.kind == "BACK" and Settings.bdcCatch) or (entry.kind ~= "BACK" and Settings.catchEnabled)) and entry.rolled and os.clock() >= entry.notBefore
 		local timeOk = Settings.catchSmart or remaining <= lead
-		local interceptTime = Settings.dashPredictor and Bot.pathIntercept(flatOffset, relativeVelocity, remainingDash, reach + armBonus) or nil
-		local inReach = flatDistance <= reach or predictedDistance <= reach or (interceptTime ~= nil and interceptTime <= math.max(lookahead, 0))
+		-- The M1 lands a ping from now, so judge where they will be then, walked along the dash and
+		-- stopping when it ends. Firing because they are in reach right now lands behind a close dash.
+		local ourVelocity = myRoot.AssemblyLinearVelocity * Vector3.new(1, 0, 1)
+		local theirVelocity = Vector3.new(velocity.X, 0, velocity.Z)
+		local landing = math.max(lookahead, 0)
+		local fullReach = reach + armBonus
+		local margin = math.min(reach * 0.08, 1)
+		local landDistance = (flatOffset + theirVelocity * math.min(landing, remainingDash) - ourVelocity * landing).Magnitude
+		local laterDistance = (flatOffset + theirVelocity * math.min(landing + 0.06, remainingDash) - ourVelocity * (landing + 0.06)).Magnitude
+		-- Fire while the hit still lands inside, and at the last moment before they slip out.
+		local inReach = landDistance <= fullReach - margin or (landDistance <= fullReach and laterDistance > landDistance)
 		-- Turn toward them a moment early so the M1 is already aimed when it goes out.
 		if autoM1 and Settings.catchFace and Settings.catchPreFace and not entry.fired and not entry.faced and remaining <= 0.25 then
 			entry.faced = true
 			startLock(entry.root, true)
 		end
 
-		-- A first M1 that whiffed gets one more try while they are still dashing in reach.
-		local retry = Settings.catchRetry and entry.fired and entry.shots == 1 and now - (entry.firedAt or now) >= 0.28 and remainingDash > 0.05
 		local guarded = Settings.catchSkipBlock and entry.kind ~= "BACK" and isBlocking(entry.root.Parent)
-		if autoM1 and (not entry.fired or retry) and not entry.countering and not guarded and timeOk and inReach then
+		if autoM1 and not entry.fired and not entry.countering and not guarded and timeOk and inReach then
 			entry.fired = true
 			entry.firedAt = now
 			entry.shots = (entry.shots or 0) + 1
@@ -2069,10 +2150,6 @@ function CompLarper.updateDashes()
 			if Settings.lowHealthSafe and CompLarper.lowHealth() then
 				entry.shots = nil
 				CompLarper.timeLog(string.format("%s M1 skipped: low health", entry.kind))
-			elseif Settings.catchYield and Settings.autoBlock and CompLarper.enemySwinging(entry.root) then
-				-- They are swinging at us: block instead of trading an M1 into it.
-				entry.shots = nil
-				CompLarper.timeLog(string.format("%s M1 skipped: enemy swinging, blocking", entry.kind))
 			else
 				if Settings.catchFace then
 					updateLock(myRoot, true)
@@ -2086,17 +2163,6 @@ function CompLarper.updateDashes()
 					CompLarper.noteCatch(catchTarget, catchAt)
 				end)
 				CompLarper.timeLog(string.format("%s M1 sent %.2fs into the dash, d=%.1f", entry.bdc and "BDC" or entry.kind, elapsed, flatDistance))
-
-				-- Once the swing ends, put block back up for the enemy coming back to M1.
-				if Settings.catchReblock and Settings.autoBlock then
-					local enemyRoot = entry.root
-					task.delay(Settings.catchRecover, function()
-						local _, currentRoot = getMe()
-						if currentRoot and enemyRoot.Parent and (enemyRoot.Position - currentRoot.Position).Magnitude <= Settings.blockRange then
-							requestBlock(Settings.catchReblockTime)
-						end
-					end)
-				end
 			end
 		end
 	end
@@ -2513,6 +2579,9 @@ function CompLarper.onThreatTrack(ctx)
 		reason = "ragdolled"
 	elseif ctx.kind == "ATTACK" and now < ownReactUntil and not knownM1 then
 		reason = "reaction to our attack"
+	elseif Settings.strictBlock and ctx.kind == "ATTACK" and not knownM1 and not ACTION_PRIORITIES[ctx.track.Priority] then
+		-- Hit reactions, stuns and emotes are one-shot animations too; swings are action animations.
+		reason = "not an action swing"
 	end
 
 	if reason then
@@ -2523,6 +2592,20 @@ function CompLarper.onThreatTrack(ctx)
 
 	-- Enemies facing away are not swinging at us.
 	local facing = not Settings.faceCheck or ctx.distance < 8 or ctx.root.CFrame.LookVector:Dot(ctx.offset.Unit) >= -0.1
+
+	-- Strict: a swing only counts when the attacker is turned toward us, at any distance.
+	if Settings.strictBlock and ctx.kind ~= "SHOVE" then
+		local flatOffset = Vector3.new(ctx.offset.X, 0, ctx.offset.Z)
+		local flatLook = Vector3.new(ctx.root.CFrame.LookVector.X, 0, ctx.root.CFrame.LookVector.Z)
+		if flatOffset.Magnitude > 3 and flatLook.Magnitude > 0.1 then
+			facing = flatLook.Unit:Dot(flatOffset.Unit) >= 0.25
+		end
+	end
+
+	-- Our swing just went out and this enemy is close: this animation may be their reaction to it.
+	-- It is checked once the damage had time to show, so a real attack is still blocked.
+	local ownSwing = math.max(CompLarper.lastM1At or 0, Bot.selfLastM1 or 0)
+	local suspect = Settings.strictBlock and ctx.kind == "ATTACK" and not knownM1 and now - ownSwing < 0.7 and ctx.distance <= 20
 
 	-- Our own view cone: 360 blocks attackers from every direction.
 	local _, myRoot = getMe()
@@ -2547,6 +2630,8 @@ function CompLarper.onThreatTrack(ctx)
 		threat = facing and (ctx.distance <= Settings.blockRange or (myRoot and CompLarper.reachDistance(ctx.root, myRoot) <= Settings.blockRange)) and (ctx.kind ~= "SHOVE" or Settings.blockShove),
 		handled = false,
 		timingKey = ctx.timingKey,
+		humanoid = humanoid,
+		suspectUntil = suspect and (now + math.min(0.08 + CompLarper.effectivePing() / 2000, 0.25)) or nil,
 		rolled = CompLarper.roll(Settings.blockRate),
 		slop = CompLarper.slop(Settings.blockRate, 0.12),
 	}
@@ -2724,6 +2809,22 @@ function CompLarper.updateThreats()
 			if elapsed > 4 then
 				entry.holding = false
 				releaseBlock()
+			end
+		end
+
+		-- A swing seen right after our own: block only once it is clear they were not just hit by us.
+		if entry.suspectUntil then
+			if os.clock() < entry.suspectUntil then
+				continue
+			end
+
+			entry.suspectUntil = nil
+			local hurtAt = entry.humanoid and enemyHurtAt[entry.humanoid] or 0
+			local blockedAt = entry.humanoid and enemyBlockedAt[entry.humanoid] or 0
+			if hurtAt >= entry.startedAt - 0.25 or blockedAt >= entry.startedAt - 0.25 then
+				entry.threat = false
+				entry.handled = true
+				log(string.format("%s ignored (reaction to our hit)", entry.name))
 			end
 		end
 
@@ -6817,6 +6918,7 @@ function CompLarper.buildGui()
 	local block = addSection(combat, "Auto Block")
 	addSwitch(block, "Auto Block", "Hold F when an attack starts", "autoBlock")
 	addKeybind(block, "Toggle Key", "Backspace clears it", "keyAutoBlock")
+	addSwitch(block, "Strict Detection", "Only block M1s and blockable moves aimed at you, never their hit reactions while you attack", "strictBlock")
 	addSwitch(block, "Lock Target", "Turn at the attacker while blocking, off leaves your aim alone", "blockFace")
 	addSlider(block, "Auto Block Rate", "100% blocks everything on time, lower misses more", "blockRate", 0, 100, 5, "%")
 	addSwitch(block, "Predict Approach", "Count enemies dashing in as in range before they arrive", "blockPredict")
@@ -6907,6 +7009,8 @@ function CompLarper.buildGui()
 	addSwitch(survival, "Wakeup Block", "Hold block as you get up from a knockdown with an enemy close", "wakeupBlock")
 	addSlider(survival, "Wakeup Hold", "How long that block is held", "wakeupTime", 0.2, 1, 0.05, "s")
 	addSwitch(survival, "Re-block After Punish", "Block again once your punish M1 ends", "punishReblock")
+	addSlider(survival, "Recover Time", "Wait after the punish M1 before blocking again", "catchRecover", 0.1, 0.6, 0.01, "s")
+	addSlider(survival, "Re-block Hold", "How long that block is held", "catchReblockTime", 0.2, 1, 0.05, "s")
 	addSwitch(survival, "Escape Dash", "Dash out when you get hit again right after a hit", "escapeDash")
 	addSlider(survival, "Escape After", "Hits in a row before it dashes", "escapeHits", 2, 4, 1, "")
 	addSwitch(survival, "Danger Alert", "Flash a warning when an uppercut or consec starts at you", "dangerAlert")
@@ -6929,16 +7033,11 @@ function CompLarper.buildGui()
 	addKeybind(side, "Toggle Key", "Backspace clears it", "keySideDashM1")
 	addSwitch(side, "Lock Target", "Turn at them for catch, punish and shove M1s, off leaves your aim alone", "catchFace")
 	addSwitch(side, "Face Before Catch", "Turn at them just before the M1 so it is already aimed", "catchPreFace")
-	addSwitch(side, "Retry On Whiff", "One more M1 while they are still dashing in reach", "catchRetry")
 	addSwitch(side, "Skip Blocking Targets", "Do not M1 into someone who is already blocking", "catchSkipBlock")
 	addInfo(side, "Tuned Catch Lead", function()
 		local tune = CompLarper.tune
 		return string.format("+%d ms  (%d hit, %d whiff)", math.floor(tune.catchBonus * 1000 + 0.5), tune.catchHits, tune.catchWhiffs)
 	end)
-	addSwitch(side, "Yield To Block", "Skip the catch M1 when they are already swinging at you", "catchYield")
-	addSwitch(side, "Re-block After Catch", "Put block back up after the catch M1 for them coming back", "catchReblock")
-	addSlider(side, "Recover Time", "Wait after the catch M1 before blocking again", "catchRecover", 0.1, 0.6, 0.01, "s")
-	addSlider(side, "Re-block Hold", "How long that block is held", "catchReblockTime", 0.2, 1, 0.05, "s")
 	addSlider(side, "Auto M1 Catch Rate", "100% catches every side dash on time, lower misses more", "catchRate", 0, 100, 5, "%")
 	addSwitch(side, "Predict And Block", "Block side dashes that will reach you", "dashPredict")
 	addSwitch(side, "Visualizer", "Rings and timing line", "catchVisual")
