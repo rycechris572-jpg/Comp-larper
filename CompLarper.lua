@@ -208,6 +208,7 @@ local Settings = {
 	drawName = "",
 	drawOnUppercut = false,
 	drawDelay = 0,
+	drawAutoDelay = true,
 	fpsPreset = "Off",
 	fpsVfxColor = "Theme",
 	fpsVfxSize = 100,
@@ -2904,8 +2905,18 @@ local function onOwnTrack(track, fromEvent)
 				or (broad and not track.Looped and track.Length > 0.1 and priority ~= Enum.AnimationPriority.Core and priority ~= Enum.AnimationPriority.Idle)
 			)
 
+		-- An M1 must never be learned as the uppercut or every swing would tech.
+		if accepted and learning == "uppercut" and (learned.m1[id] or track.Length <= M1_MAX_LENGTH or os.clock() - (CompLarper.lastM1At or 0) < 0.5) then
+			log(string.format("learn: skipped %s, looks like an M1 (%.2fs)", track.Name, track.Length))
+			return
+		end
+
 		if accepted then
 			learned[learning][id] = true
+			if learning == "uppercut" then
+				learned.m1[id] = nil
+				CompLarper.timeLog("uppercut learned: " .. id)
+			end
 			log(string.format("learned %s = %s (%s)", learning, id, track.Name))
 
 			-- The M1 string keeps learning for a few seconds to catch every swing.
@@ -2943,8 +2954,8 @@ local function onOwnTrack(track, fromEvent)
 	end
 
 	-- Our own uppercut: follow it with Q and the pattern.
-	if id and (UPPERCUT_IDS[id] or learned.uppercut[id]) then
-		CompLarper.tech("my uppercut")
+	if id and (UPPERCUT_IDS[id] or learned.uppercut[id]) and not learned.m1[id] and track.Length > M1_MAX_LENGTH then
+		CompLarper.tech("my uppercut", track)
 	end
 
 	-- Our own M1 swings teach the M1 ids, so the same swing from an enemy is always blocked.
@@ -6139,11 +6150,16 @@ function CompLarper.buildGui()
 	addAction(pattern, "Pattern Editor", "Draw, save and pick your dash patterns", "Open", CompLarper.openDrawPad)
 	addAction(pattern, "Run Pattern", "Run the active pattern at the nearest enemy", "Run", CompLarper.startPattern)
 	addAction(pattern, "Learn My Uppercut", "Then uppercut yourself once so it is recognised", "Learn", function()
+		learned.uppercut = {}
 		learning = "uppercut"
-		notify("Learning uppercut: use your uppercut now")
+		notify("Learning uppercut: use your uppercut now, not an M1")
 	end)
 	addSwitch(pattern, "Tech On Uppercut", "Press Q and run the pattern when you uppercut", "drawOnUppercut")
-	addSlider(pattern, "Tech Delay", "Wait after the trigger before the tech goes out", "drawDelay", 0, 300, 10, " ms")
+	addSwitch(pattern, "Auto Tech Delay", "Times the tech to the moment your uppercut lands, and learns it from every hit", "drawAutoDelay")
+	addSlider(pattern, "Extra Delay", "Added on top of the auto delay (or the whole delay with auto off)", "drawDelay", 0, 300, 10, " ms")
+	addInfo(pattern, "Learned Uppercut Hit", function()
+		return shared.CompLarperHit and string.format("%.0f ms", shared.CompLarperHit * 1000) or "not learned yet"
+	end)
 	addSwitch(pattern, "Fit To Dash", "Scale the pattern so it fills your dash range", "drawFit")
 	addSlider(pattern, "Turn Boost", "How hard the camera turns into each bend", "drawTurn", 0, 100, 5, "%")
 	addSlider(pattern, "Steer Ahead", "How far ahead along the path the camera aims", "drawSteer", 0, 100, 5, "%")
@@ -6774,7 +6790,7 @@ function CompLarper.openDrawPad()
 	end
 
 	-- The red dot stays close to the white dot, like a real swing range.
-	draw.enemyDist = 6
+	draw.enemyDist = 3.5
 
 	UI.drawPad.root.Visible = true
 	CompLarper.refreshPad()
@@ -6930,27 +6946,43 @@ function CompLarper.updatePattern(delta)
 		return
 	end
 
-	-- Pure pursuit: aim at a point ahead on the line. The look ahead grows with speed and Steer Ahead.
+	-- Pure pursuit: the dash heading follows the camera with a lag, so the camera is held ahead of
+	-- the real heading by (turn rate the line needs) x (that lag). Steer Ahead is how far up the line we
+	-- aim, Turn Boost is how much of the lag we lead by.
 	local steer = Settings.drawSteer / 100
-	local lookAhead = math.clamp(speed, 20, 90) * (0.05 + 0.15 * steer) + 2 + steer * draw.reach * 0.15
+	local boost = Settings.drawTurn / 100
+	local lookAhead = math.clamp(3 + steer * draw.reach * 0.4 + speed * 0.06, 3, math.max(3, remaining))
 	local toAim = CompLarper.pathPoint(run, math.min(run.progress + lookAhead, run.total)) - predicted
 	local look = camera.CFrame.LookVector * flat
 	if toAim.Magnitude > 0.5 and look.Magnitude > 0.05 then
 		look = look.Unit
+		local aim = toAim.Unit
+		local target = aim
+		local lead = 0
 
-		-- While dashing, measure how far the real movement points away from the camera and cancel it.
 		if speed > 30 then
-			local measured = CompLarper.angleTo(look, velocity.Unit)
-			run.offset = math.clamp(run.offset + (measured - run.offset) * 0.35, -1.2, 1.2)
+			local heading = velocity.Unit
+			local alpha = CompLarper.angleTo(heading, aim)
+			local turnRate = speed * 2 * math.sin(math.clamp(alpha, -math.pi / 2, math.pi / 2)) / math.max(toAim.Magnitude, 2)
+			local lag = 0.12 * (0.4 + 1.2 * boost)
+			lead = math.clamp(turnRate * lag, -math.rad(100), math.rad(100))
+
+			-- On straight stretches the gap between camera and dash is the steady offset, not the lag.
+			if math.abs(turnRate) < 0.3 then
+				local measured = CompLarper.angleTo(look, heading)
+				run.offset = math.clamp(run.offset + (measured - run.offset) * 0.25, -1.2, 1.2)
+			end
+
+			target = (CFrame.Angles(0, lead, 0) * heading)
 		end
 
-		local angle = CompLarper.angleTo(look, toAim.Unit) - run.offset
+		local angle = CompLarper.angleTo(look, target.Unit) - run.offset
 		angle = math.atan2(math.sin(angle), math.cos(angle))
-		run.error = angle
+		run.error = CompLarper.angleTo(look, aim) - run.offset
+		run.error = math.atan2(math.sin(run.error), math.cos(run.error))
 
-		-- Turn Boost sets how much of the remaining angle is turned each frame.
-		local boost = Settings.drawTurn / 100
-		local share = 1 - (1 - (0.25 + 0.7 * boost)) ^ (delta * 60)
+		-- The lead already carries the bend, so most of the remaining angle is closed every frame.
+		local share = 1 - (1 - (0.55 + 0.4 * boost)) ^ (delta * 60)
 		local limit = math.rad(2400) * delta
 		local step = math.clamp(angle * share, -limit, limit)
 		local pivot = myRoot.Position
@@ -6990,17 +7022,74 @@ function CompLarper.updatePattern(delta)
 	end
 end
 
+---Watch the enemy after our uppercut and learn how long it takes to launch them.
+---A miss with the tech already sent means it went out too early, so the delay grows.
+---@param startedAt number
+---@param teched boolean
+function CompLarper.watchLaunch(startedAt, teched)
+	local _, myRoot = getMe()
+	local enemy = myRoot and getNearestTarget(myRoot, 14)
+	if not enemy then
+		return
+	end
+
+	local baseY = enemy.Position.Y
+	task.spawn(function()
+		while os.clock() - startedAt < 1.4 do
+			runService.Heartbeat:Wait()
+			if not enemy.Parent then
+				return
+			end
+
+			if enemy.AssemblyLinearVelocity.Y > 25 or enemy.Position.Y - baseY > 3 then
+				local measured = math.clamp(os.clock() - startedAt, 0.05, 1.2)
+				shared.CompLarperHit = shared.CompLarperHit and (shared.CompLarperHit * 0.6 + measured * 0.4) or measured
+				log(string.format("tech: uppercut launched them after %.0f ms (learned %.0f ms)", measured * 1000, shared.CompLarperHit * 1000))
+				return
+			end
+		end
+
+		-- Nothing launched. If the tech cancelled the swing, push the delay later.
+		if teched then
+			shared.CompLarperHit = math.min((shared.CompLarperHit or 0.25) + 0.05, 0.7)
+			log(string.format("tech: no launch seen, delay raised to %.0f ms", shared.CompLarperHit * 1000))
+		end
+	end)
+end
+
+---Seconds to wait before the tech so it goes out after the uppercut lands.
+---The learned time is a round trip (we see the launch a ping late), so the lead is taken off.
+---@param track AnimationTrack?
+---@return number
+function CompLarper.techDelay(track)
+	local delay = Settings.drawDelay / 1000
+	if not Settings.drawAutoDelay then
+		return delay
+	end
+
+	local hit = shared.CompLarperHit
+	if hit then
+		return delay + math.max(0, hit - getLead()) + 0.02
+	end
+
+	-- Nothing learned yet: a guess from the swing length until the first launch is seen.
+	return delay + (track and track.Length * 0.35 or 0.25)
+end
+
 ---Tech out of an uppercut: press Q and run the active pattern.
 ---@param reason string
-function CompLarper.tech(reason)
+---@param track AnimationTrack?
+function CompLarper.tech(reason, track)
 	local now = os.clock()
 	if not (Settings.drawOnUppercut and Settings.drawPattern) or now < (CompLarper.techAt or 0) then
 		return
 	end
 
 	CompLarper.techAt = now + 1.5
-	log("tech: " .. reason)
-	task.delay(Settings.drawDelay / 1000, function()
+	local delay = CompLarper.techDelay(track)
+	log(string.format("tech: %s, waiting %.0f ms", reason, delay * 1000))
+	CompLarper.watchLaunch(now, true)
+	task.delay(delay, function()
 		CompLarper.startPattern(true)
 	end)
 end
