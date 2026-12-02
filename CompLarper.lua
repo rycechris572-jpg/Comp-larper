@@ -18,20 +18,20 @@ CompLarper.stats = { startedAt = os.clock(), blocks = 0, m1s = 0, punishes = 0, 
 local BLOCK_KEY = Enum.KeyCode.F
 local TOGGLE_KEY = Enum.KeyCode.RightShift
 local COLORS = {
-	bg = Color3.fromRGB(14, 10, 30),
-	side = Color3.fromRGB(22, 14, 42),
-	card = Color3.fromRGB(36, 22, 62),
-	frost = Color3.fromRGB(176, 158, 222),
+	bg = Color3.fromRGB(10, 6, 22),
+	side = Color3.fromRGB(14, 9, 30),
+	card = Color3.fromRGB(24, 14, 48),
+	frost = Color3.new(1, 1, 1),
 	accent = Color3.fromRGB(255, 150, 120),
 	accentDark = Color3.fromRGB(170, 70, 130),
-	text = Color3.fromRGB(235, 240, 248),
-	dim = Color3.fromRGB(190, 175, 215),
-	off = Color3.fromRGB(64, 48, 98),
+	text = Color3.fromRGB(242, 236, 255),
+	dim = Color3.fromRGB(150, 132, 190),
+	off = Color3.fromRGB(46, 32, 80),
 	good = Color3.fromRGB(110, 231, 160),
 	now = Color3.fromRGB(250, 224, 110),
 	bad = Color3.fromRGB(255, 105, 125),
 	warn = Color3.fromRGB(255, 180, 100),
-	ink = Color3.fromRGB(10, 12, 18),
+	ink = Color3.fromRGB(12, 6, 26),
 }
 local DASH_TYPES = {
 	["10480793962"] = "RIGHT",
@@ -304,10 +304,10 @@ local Settings = {
 	dashPredictor = true,
 	dashAnticipate = true,
 	predictLead = 0.03,
-	uiTransparency = 0.35,
+	uiTransparency = 0.1,
 	animatedBg = true,
-	uiTheme = "Blossom",
-	bgDim = 0.3,
+	uiTheme = "Midnight",
+	bgDim = 0.15,
 	uiScale = 1,
 	toasts = true,
 	autoSave = true,
@@ -3620,6 +3620,7 @@ local lastTransparency = nil
 -- Everything the premium layer adds lives in one table to stay under the local limit.
 local UI = {
 	themes = {
+		{ name = "Midnight", accent = Color3.fromRGB(168, 85, 247), dark = Color3.fromRGB(91, 33, 182) },
 		{ name = "Blossom", accent = Color3.fromRGB(255, 158, 190), dark = Color3.fromRGB(190, 90, 140) },
 		{ name = "Sunset", accent = Color3.fromRGB(255, 150, 120), dark = Color3.fromRGB(170, 70, 130) },
 		{ name = "Teal", accent = Color3.fromRGB(94, 234, 212), dark = Color3.fromRGB(45, 140, 128) },
@@ -3628,8 +3629,38 @@ local UI = {
 		{ name = "Amber", accent = Color3.fromRGB(251, 191, 36), dark = Color3.fromRGB(150, 110, 20) },
 		{ name = "Azure", accent = Color3.fromRGB(96, 165, 250), dark = Color3.fromRGB(52, 100, 170) },
 	},
-	themeNames = { "Blossom", "Sunset", "Teal", "Violet", "Rose", "Amber", "Azure" },
-	theme = "Blossom",
+	themeNames = { "Midnight", "Blossom", "Sunset", "Teal", "Violet", "Rose", "Amber", "Azure" },
+	theme = "Midnight",
+	columns = 1,
+	pageColumns = setmetatable({}, { __mode = "k" }),
+	pageMeta = {
+		Combat = { code = "CB", title = "Combat Macros", sub = "Configure your block, catch and punish automation" },
+		Dashes = { code = "DS", title = "Dash Macros", sub = "Side dashes, M1 input and backdash cancel" },
+		Timing = { code = "TM", title = "Timing", sub = "Tune when block and dashes fire" },
+		VFX = { code = "VX", title = "Visual Effects", sub = "Hit effects, emotes and screen polish" },
+		Whitelist = { code = "WL", title = "Whitelist", sub = "Players the script should leave alone" },
+		FFlags = { code = "FF", title = "Fast Flags", sub = "Edit client flags" },
+	},
+	sectionMeta = {
+		["Auto Block"] = { "AB", "Holds F the moment an attack starts", "autoBlock" },
+		["Front Dash Block"] = { "FB", "Blocks dashes aimed at you", "frontBlock" },
+		["Consec Block"] = { "CB", "Holds block through consecutive punches", "consecBlock" },
+		["Punish"] = { "PM", "A timed M1 after a block or a consec", "punishBlock" },
+		["Auto Evasive"] = { "AE", "Dashes out of a ragdoll", "autoEvasive" },
+		["Shove Auto M1"] = { "SM", "M1 when a shove lands" },
+		["Survival"] = { "SV", "Wakeup block, low health and escape dash" },
+		["M1 Input"] = { "M1", "How the script sends an M1" },
+		["Side Dash"] = { "SD", "Auto M1 when someone side dashes", "catchEnabled" },
+		["Side Dash Boost"] = { "SB", "Stretches your own side dashes", "sideBoost" },
+		["Backdash Cancel M1"] = { "BC", "M1 when someone cancels with a backdash", "bdcCatch" },
+		["Counters"] = { "CT", "Counter reads and bait" },
+		["Block Timing"] = { "BT", "How early block goes up" },
+		["Dash Timing"] = { "DT", "How dash reads are timed" },
+		["Extra VFX"] = { "XV", "Cracks, flashes and combo numbers" },
+		["Emote VFX"] = { "EV", "Effects while you emote" },
+		["Friends"] = { "FR", "Skip your friends" },
+		["Players"] = { "PL", "Pick who to skip" },
+	},
 	themed = {},
 	sections = {},
 	sectionOf = setmetatable({}, { __mode = "k" }),
@@ -3917,16 +3948,34 @@ local function selectTab(name, instant)
 	for buttonName, button in pairs(tabButtons) do
 		local selected = buttonName == name
 		tween(button, {
-			BackgroundTransparency = selected and 0.05 or 1,
+			BackgroundTransparency = selected and 0.82 or 1,
 			BackgroundColor3 = COLORS.accent,
-			TextColor3 = selected and COLORS.ink or COLORS.dim,
 		}, QUICK)
+
+		local label, icon = button:FindFirstChild("Label"), button:FindFirstChild("Icon")
+		if label then
+			tween(label, { TextColor3 = selected and COLORS.text or COLORS.dim }, QUICK)
+		end
+
+		if icon then
+			tween(icon, {
+				BackgroundTransparency = selected and 0.55 or 0.88,
+				TextColor3 = selected and COLORS.accent or COLORS.dim,
+			}, QUICK)
+		end
 
 		local bar = button:FindFirstChild("Bar")
 		if bar then
 			bar.BackgroundColor3 = COLORS.accent
-			tween(bar, { Size = UDim2.fromOffset(3, selected and 16 or 0) }, QUICK)
+			tween(bar, { Size = UDim2.fromOffset(3, selected and 18 or 0) }, QUICK)
 		end
+	end
+
+	-- Big page heading with a one line description.
+	local meta = UI.pageMeta[name]
+	if UI.pageTitle then
+		UI.pageTitle.Text = meta and meta.title or name
+		UI.pageSub.Text = meta and meta.sub or ""
 	end
 end
 
@@ -4048,23 +4097,49 @@ local function addPage(name, order, content, sidebar)
 	table.insert(UI.tabOrder, order == 0 and 1 or #UI.tabOrder + 1, name)
 
 	local button = newInstance("TextButton", {
-		Size = UDim2.fromOffset(0, 28),
-		AutomaticSize = Enum.AutomaticSize.X,
+		Size = UDim2.new(1, 0, 0, 38),
 		BackgroundColor3 = COLORS.accent,
 		BackgroundTransparency = 1,
-		Text = name,
-		TextColor3 = COLORS.dim,
-		Font = Enum.Font.GothamBold,
-		TextSize = 13,
+		Text = "",
 		AutoButtonColor = false,
 		LayoutOrder = order,
 	}, sidebar)
-	corner(button, 14)
-	newInstance("UIPadding", { PaddingLeft = UDim.new(0, 14), PaddingRight = UDim.new(0, 14) }, button)
-	outline(button, 0.7)
+	corner(button, 10)
+
+	-- Two letter badge, name and a lit bar on the active tab.
+	local meta = UI.pageMeta[name]
+	corner(newInstance("TextLabel", {
+		Name = "Icon",
+		Position = UDim2.fromOffset(8, 7),
+		Size = UDim2.fromOffset(24, 24),
+		BackgroundColor3 = COLORS.accent,
+		BackgroundTransparency = 0.88,
+		Text = meta and meta.code or name:sub(1, 2):upper(),
+		TextColor3 = COLORS.dim,
+		Font = Enum.Font.GothamBold,
+		TextSize = 10,
+	}, button), 7)
+	newInstance("TextLabel", {
+		Name = "Label",
+		Position = UDim2.fromOffset(40, 0),
+		Size = UDim2.new(1, -62, 1, 0),
+		BackgroundTransparency = 1,
+		Text = name,
+		TextColor3 = COLORS.dim,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		Font = Enum.Font.GothamBold,
+		TextSize = 13,
+	}, button)
+	corner(themeBind(newInstance("Frame", {
+		Name = "Bar",
+		AnchorPoint = Vector2.new(0, 0.5),
+		Position = UDim2.new(0, -3, 0.5, 0),
+		Size = UDim2.fromOffset(3, 0),
+		BorderSizePixel = 0,
+	}, button), "BackgroundColor3"), 2)
 	UI.badges[name] = newInstance("TextLabel", {
-		AnchorPoint = Vector2.new(1, 0),
-		Position = UDim2.new(1, 8, 0, -2),
+		AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, -6, 0.5, 0),
 		Size = UDim2.fromOffset(22, 14),
 		BackgroundTransparency = 1,
 		Text = "",
@@ -4119,44 +4194,113 @@ end
 ---@param title string
 ---@return Frame
 local function addSection(page, title)
+	-- Wide windows lay cards out in two columns, filled left then right.
+	local parent = page
+	local pageName = UI.pageNames[page]
+	if UI.columns == 2 and pageName ~= "FFlags" and pageName ~= "Whitelist" then
+		local columns = UI.pageColumns[page]
+		if not columns then
+			local holder = newInstance("Frame", {
+				Size = UDim2.new(1, 0, 0, 0),
+				AutomaticSize = Enum.AutomaticSize.Y,
+				BackgroundTransparency = 1,
+				LayoutOrder = nextOrder(page),
+			}, page)
+			newInstance("UIListLayout", {
+				FillDirection = Enum.FillDirection.Horizontal,
+				Padding = UDim.new(0, 10),
+				SortOrder = Enum.SortOrder.LayoutOrder,
+			}, holder)
+
+			columns = { count = 0 }
+			for index = 1, 2 do
+				local column = newInstance("Frame", {
+					Size = UDim2.new(0.5, -5, 0, 0),
+					AutomaticSize = Enum.AutomaticSize.Y,
+					BackgroundTransparency = 1,
+					LayoutOrder = index,
+				}, holder)
+				newInstance("UIListLayout", { Padding = UDim.new(0, 10), SortOrder = Enum.SortOrder.LayoutOrder }, column)
+				columns[index] = column
+			end
+
+			UI.pageColumns[page] = columns
+		end
+
+		columns.count += 1
+		parent = columns[(columns.count - 1) % 2 + 1]
+	end
+
 	local card = newInstance("Frame", {
 		Size = UDim2.new(1, 0, 0, 0),
 		AutomaticSize = Enum.AutomaticSize.Y,
 		BackgroundColor3 = COLORS.frost,
-		BackgroundTransparency = 0.5,
+		BackgroundTransparency = 0.25,
 		BorderSizePixel = 0,
-		LayoutOrder = nextOrder(page),
-	}, page)
-	corner(card, 12)
+		LayoutOrder = nextOrder(parent),
+	}, parent)
+	corner(card, 14)
 	CompLarper.frost(card)
 	table.insert(glass, card)
 	newInstance("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder }, card)
 
+	local meta = UI.sectionMeta[title]
+	local code = meta and meta[1] or title:sub(1, 2):upper()
+	local subtitle = meta and meta[2]
+	local master = meta and meta[3]
+
 	-- The header stays at layout order 1; the whitelist rebuild depends on it.
 	local header = newInstance("TextButton", {
-		Size = UDim2.new(1, 0, 0, 30),
+		Size = UDim2.new(1, 0, 0, 48),
 		BackgroundTransparency = 1,
 		Text = "",
 		AutoButtonColor = false,
 		LayoutOrder = nextOrder(card),
 	}, card)
-	corner(themeBind(newInstance("Frame", {
-		Position = UDim2.fromOffset(10, 9),
-		Size = UDim2.fromOffset(3, 12),
+	local badge = newInstance("Frame", {
+		Position = UDim2.fromOffset(12, 8),
+		Size = UDim2.fromOffset(32, 32),
+		BackgroundTransparency = 0.8,
 		BorderSizePixel = 0,
-	}, header), "BackgroundColor3"), 2)
+	}, header)
+	themeBind(badge, "BackgroundColor3")
+	corner(badge, 9)
+	themeBind(newInstance("UIStroke", { Thickness = 1, Transparency = 0.5 }, badge), "Color")
 	themeBind(newInstance("TextLabel", {
-		Position = UDim2.fromOffset(20, 0),
-		Size = UDim2.new(1, -50, 1, 0),
+		Size = UDim2.fromScale(1, 1),
 		BackgroundTransparency = 1,
-		Text = title:upper(),
-		TextXAlignment = Enum.TextXAlignment.Left,
+		Text = code,
 		Font = Enum.Font.GothamBold,
-		TextSize = 11,
-	}, header), "TextColor3")
+		TextSize = 12,
+	}, badge), "TextColor3")
+	newInstance("TextLabel", {
+		Position = UDim2.fromOffset(54, subtitle and 7 or 0),
+		Size = UDim2.new(1, -110, 0, subtitle and 20 or 48),
+		BackgroundTransparency = 1,
+		Text = title,
+		TextColor3 = COLORS.text,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+		Font = Enum.Font.GothamBold,
+		TextSize = 14,
+	}, header)
+	if subtitle then
+		newInstance("TextLabel", {
+			Position = UDim2.fromOffset(54, 26),
+			Size = UDim2.new(1, -110, 0, 16),
+			BackgroundTransparency = 1,
+			Text = subtitle,
+			TextColor3 = COLORS.dim,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			TextTruncate = Enum.TextTruncate.AtEnd,
+			Font = Enum.Font.Gotham,
+			TextSize = 11,
+		}, header)
+	end
+
 	local chevron = newInstance("TextLabel", {
-		AnchorPoint = Vector2.new(1, 0),
-		Position = UDim2.new(1, -10, 0, 0),
+		AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, -10, 0.5, 0),
 		Size = UDim2.fromOffset(20, 30),
 		BackgroundTransparency = 1,
 		Text = "–",
@@ -4164,6 +4308,55 @@ local function addSection(page, title)
 		Font = Enum.Font.GothamBold,
 		TextSize = 14,
 	}, header)
+
+	-- Round power button that flips the section's main setting.
+	if master and type(Settings[master]) == "boolean" then
+		local power = newInstance("TextButton", {
+			AnchorPoint = Vector2.new(1, 0.5),
+			Position = UDim2.new(1, -36, 0.5, 0),
+			Size = UDim2.fromOffset(26, 26),
+			BackgroundTransparency = 1,
+			Text = "",
+			AutoButtonColor = false,
+			ZIndex = 2,
+		}, header)
+		corner(power, 13)
+		local ring = newInstance("UIStroke", { Thickness = 1.5 }, power)
+		local dot = newInstance("Frame", {
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.fromScale(0.5, 0.5),
+			Size = UDim2.fromOffset(10, 10),
+			BorderSizePixel = 0,
+			ZIndex = 2,
+		}, power)
+		corner(dot, 5)
+
+		local function paint(animate)
+			local on = Settings[master] == true
+			local color = on and COLORS.accent or COLORS.off
+			local fade = on and 0 or 0.4
+			if animate then
+				tween(ring, { Color = color }, QUICK)
+				tween(dot, { BackgroundColor3 = color, BackgroundTransparency = fade }, QUICK)
+			else
+				ring.Color = color
+				dot.BackgroundColor3 = color
+				dot.BackgroundTransparency = fade
+			end
+		end
+
+		paint(false)
+		register(master, paint, power)
+		connect(power.MouseButton1Click, function()
+			Settings[master] = not Settings[master]
+			local refresh = uiRefreshers[master]
+			if refresh then
+				refresh(true)
+			end
+
+			notify(title .. (Settings[master] and " enabled" or " disabled"), Settings[master] and "good" or "dim")
+		end)
+	end
 
 	local key = (UI.pageNames[page] or "?") .. "/" .. title
 	local section = {
@@ -4192,17 +4385,18 @@ end
 function CompLarper.frost(card)
 	newInstance("UIGradient", {
 		Color = ColorSequence.new({
-			ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 255, 255)),
-			ColorSequenceKeypoint.new(1, Color3.fromRGB(176, 166, 204)),
+			ColorSequenceKeypoint.new(0, Color3.fromRGB(62, 30, 108)),
+			ColorSequenceKeypoint.new(1, Color3.fromRGB(22, 12, 44)),
 		}),
-		Rotation = 90,
+		Rotation = 125,
 	}, card)
-	newInstance("UIStroke", {
-		Color = Color3.new(1, 1, 1),
-		Transparency = 0.68,
-		Thickness = 1,
+
+	-- A violet edge that follows the accent, like a lit panel.
+	themeBind(newInstance("UIStroke", {
+		Transparency = 0.4,
+		Thickness = 1.5,
 		ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
-	}, card)
+	}, card), "Color")
 end
 
 ---Build a row with a title and a wrapped subtitle on the left; controls go on the right.
@@ -5014,11 +5208,56 @@ end
 ---Set the sky gradient; the scene is always pink, whatever the accent theme.
 function CompLarper.recolorScene()
 	backdropGradient.Rotation = 90
+	if Settings.uiTheme == "Midnight" then
+		backdropGradient.Color = ColorSequence.new({
+			ColorSequenceKeypoint.new(0, Color3.fromRGB(10, 6, 24)),
+			ColorSequenceKeypoint.new(0.6, Color3.fromRGB(20, 10, 44)),
+			ColorSequenceKeypoint.new(1, Color3.fromRGB(34, 14, 66)),
+		})
+		return
+	end
+
 	backdropGradient.Color = ColorSequence.new({
 		ColorSequenceKeypoint.new(0, Color3.fromRGB(206, 138, 196)),
 		ColorSequenceKeypoint.new(0.55, Color3.fromRGB(255, 172, 206)),
 		ColorSequenceKeypoint.new(1, Color3.fromRGB(255, 216, 218)),
 	})
+end
+
+---Dark backdrop: faint stars and two slow violet glows, no scene.
+---@param parent Frame
+function CompLarper.buildNight(parent)
+	UI.blooms, UI.trees, UI.stars, UI.mist, UI.hills, UI.rays, UI.bokeh = {}, {}, {}, {}, {}, {}, {}
+	UI.sun = {}
+	table.clear(particles)
+
+	for _ = 1, 34 do
+		local size = math.random(2, 3)
+		local star = newInstance("Frame", {
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.fromScale(math.random(), math.random()),
+			Size = UDim2.fromOffset(size, size),
+			BackgroundColor3 = Color3.fromRGB(200, 170, 255),
+			BackgroundTransparency = 0.7,
+			BorderSizePixel = 0,
+			ZIndex = 0,
+		}, parent)
+		corner(star, 2)
+		table.insert(UI.stars, { frame = star, phase = math.random() * 6 })
+	end
+
+	for _, glow in ipairs({ { 0.12, 0.2, 380 }, { 0.88, 0.9, 440 } }) do
+		local orb = newInstance("Frame", {
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.fromScale(glow[1], glow[2]),
+			Size = UDim2.fromOffset(glow[3], glow[3]),
+			BackgroundColor3 = Color3.fromRGB(120, 50, 200),
+			BackgroundTransparency = 0.88,
+			BorderSizePixel = 0,
+			ZIndex = 0,
+		}, parent)
+		corner(orb, glow[3])
+	end
 end
 
 ---Apply the card frost and animate the blossom scene while the window is open.
@@ -5941,6 +6180,25 @@ local function buildSecondaryPages(content, sidebar)
 	buildFlagPage(content, sidebar)
 end
 
+---Keep the footer status and the player card chip current.
+function CompLarper.updateFooter()
+	if not UI.footerStatus or not window or not window.Visible then
+		return
+	end
+
+	local now = os.clock()
+	if now - (UI.footerAt or 0) < 0.5 then
+		return
+	end
+
+	UI.footerAt = now
+	local ping = math.floor(CompLarper.effectivePing() + 0.5)
+	local armed = Settings.autoBlock
+	UI.footerStatus.Text = string.format("● %s   %d ms", armed and "Armed" or "Idle", ping)
+	UI.footerStatus.TextColor3 = armed and COLORS.good or COLORS.dim
+	UI.profileChip.Text = armed and "Armed" or "Idle"
+end
+
 ---Build the island bar that shows while the menu is closed.
 function CompLarper.buildIsland()
 	local island = newInstance("Frame", {
@@ -6127,8 +6385,8 @@ end
 
 ---Build the whole CompLarper window.
 function CompLarper.buildGui()
-	-- The look is pink, so the accent follows it.
-	Settings.uiTheme = "Blossom"
+	-- Deep purple look; the accent follows it.
+	Settings.uiTheme = "Midnight"
 	setThemeColors(Settings.uiTheme)
 
 	gui = newInstance("ScreenGui", {
@@ -6145,7 +6403,8 @@ function CompLarper.buildGui()
 	local viewport = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize or Vector2.new(1280, 720)
 	local width = math.clamp(viewport.X - 24, 320, 860)
 	local height = math.clamp(viewport.Y - 60, 260, 560)
-	local sideWidth = width >= 560 and 140 or (width >= 480 and 118 or 84)
+	local sideWidth = width >= 560 and 150 or (width >= 480 and 128 or 96)
+	UI.columns = (width - sideWidth) >= 640 and 2 or 1
 
 	window = newInstance("Frame", {
 		Name = "Window",
@@ -6193,12 +6452,16 @@ function CompLarper.buildGui()
 		BackgroundTransparency = 1,
 		ZIndex = 0,
 	}, backdrop)
-	CompLarper.buildScene(backdropFx)
+	if Settings.uiTheme == "Blossom" then
+		CompLarper.buildScene(backdropFx)
+	else
+		CompLarper.buildNight(backdropFx)
+	end
 
 	-- A dark veil keeps the text readable over the bright sky.
 	UI.bgTint = newInstance("Frame", {
 		Size = UDim2.fromScale(1, 1),
-		BackgroundColor3 = Color3.fromRGB(60, 24, 56),
+		BackgroundColor3 = Color3.fromRGB(6, 3, 16),
 		BackgroundTransparency = 1 - Settings.bgDim,
 		BorderSizePixel = 0,
 		ZIndex = 0,
@@ -6348,31 +6611,150 @@ function CompLarper.buildGui()
 		end
 	end)
 
-	-- Pill shaped tabs along the top, scrollable on small screens.
+	-- Left navigation like a desktop app: a column of tabs with the player card under it.
 	local searchWidth = width >= 480 and 170 or 118
+	local sideBg = newInstance("Frame", {
+		Position = UDim2.fromOffset(0, 39),
+		Size = UDim2.fromOffset(sideWidth + 20, 0),
+		BackgroundColor3 = COLORS.side,
+		BackgroundTransparency = 0.3,
+		BorderSizePixel = 0,
+	}, window)
+	sideBg.Size = UDim2.new(0, sideWidth + 20, 1, -65)
+	themeBind(newInstance("Frame", {
+		AnchorPoint = Vector2.new(1, 0),
+		Position = UDim2.fromScale(1, 0),
+		Size = UDim2.new(0, 1, 1, 0),
+		BackgroundTransparency = 0.55,
+		BorderSizePixel = 0,
+	}, sideBg), "BackgroundColor3", "accentDark")
+
 	local sidebar = newInstance("ScrollingFrame", {
-		Position = UDim2.fromOffset(10, 44),
-		Size = UDim2.new(1, -(searchWidth + 28), 0, 32),
+		Position = UDim2.fromOffset(10, 46),
+		Size = UDim2.new(0, sideWidth, 1, -(46 + 26 + 64)),
 		BackgroundTransparency = 1,
 		BorderSizePixel = 0,
 		ScrollBarThickness = 0,
-		AutomaticCanvasSize = Enum.AutomaticSize.X,
+		AutomaticCanvasSize = Enum.AutomaticSize.Y,
 		CanvasSize = UDim2.new(),
-		ScrollingDirection = Enum.ScrollingDirection.X,
 	}, window)
 	sidebarFrame = sidebar
-	newInstance("UIListLayout", {
-		FillDirection = Enum.FillDirection.Horizontal,
-		Padding = UDim.new(0, 6),
-		SortOrder = Enum.SortOrder.LayoutOrder,
-		VerticalAlignment = Enum.VerticalAlignment.Center,
+	newInstance("UIListLayout", { Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder }, sidebar)
+	newInstance("TextLabel", {
+		LayoutOrder = -1,
+		Size = UDim2.new(1, 0, 0, 22),
+		BackgroundTransparency = 1,
+		Text = "  MENU",
+		TextColor3 = COLORS.dim,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		Font = Enum.Font.GothamBold,
+		TextSize = 10,
 	}, sidebar)
-	newInstance("UIPadding", { PaddingTop = UDim.new(0, 2), PaddingLeft = UDim.new(0, 2) }, sidebar)
+
+	-- Player card at the bottom of the navigation.
+	local profile = newInstance("Frame", {
+		AnchorPoint = Vector2.new(0, 1),
+		Position = UDim2.new(0, 10, 1, -32),
+		Size = UDim2.fromOffset(sideWidth, 50),
+		BackgroundColor3 = COLORS.frost,
+		BackgroundTransparency = 0.3,
+		BorderSizePixel = 0,
+	}, window)
+	corner(profile, 10)
+	CompLarper.frost(profile)
+	table.insert(glass, profile)
+	local avatar = newInstance("TextLabel", {
+		Position = UDim2.fromOffset(9, 9),
+		Size = UDim2.fromOffset(32, 32),
+		Text = string.upper(string.sub(localPlayer.DisplayName, 1, 2)),
+		TextColor3 = COLORS.text,
+		Font = Enum.Font.GothamBold,
+		TextSize = 12,
+	}, profile)
+	themeBind(avatar, "BackgroundColor3", "accentDark")
+	corner(avatar, 16)
+	newInstance("TextLabel", {
+		Position = UDim2.fromOffset(48, 8),
+		Size = UDim2.new(1, -54, 0, 16),
+		BackgroundTransparency = 1,
+		Text = localPlayer.DisplayName,
+		TextColor3 = COLORS.text,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+		Font = Enum.Font.GothamBold,
+		TextSize = 12,
+	}, profile)
+	UI.profileChip = themeBind(newInstance("TextLabel", {
+		Position = UDim2.fromOffset(48, 26),
+		Size = UDim2.new(1, -54, 0, 14),
+		BackgroundTransparency = 1,
+		Text = "",
+		TextXAlignment = Enum.TextXAlignment.Left,
+		Font = Enum.Font.Gotham,
+		TextSize = 10,
+	}, profile), "TextColor3")
+
+	-- Footer: version on the left, live status on the right.
+	newInstance("Frame", {
+		AnchorPoint = Vector2.new(0, 1),
+		Position = UDim2.new(0, 12, 1, -26),
+		Size = UDim2.new(1, -24, 0, 1),
+		BackgroundColor3 = COLORS.accentDark,
+		BackgroundTransparency = 0.7,
+		BorderSizePixel = 0,
+	}, window)
+	newInstance("TextLabel", {
+		AnchorPoint = Vector2.new(0, 1),
+		Position = UDim2.new(0, 16, 1, 0),
+		Size = UDim2.new(0.5, 0, 0, 26),
+		BackgroundTransparency = 1,
+		Text = "Comp Larper  v1.0",
+		TextColor3 = COLORS.dim,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		Font = Enum.Font.Gotham,
+		TextSize = 10,
+	}, window)
+	UI.footerStatus = newInstance("TextLabel", {
+		AnchorPoint = Vector2.new(1, 1),
+		Position = UDim2.new(1, -28, 1, 0),
+		Size = UDim2.new(0.5, 0, 0, 26),
+		BackgroundTransparency = 1,
+		Text = "",
+		TextColor3 = COLORS.good,
+		TextXAlignment = Enum.TextXAlignment.Right,
+		Font = Enum.Font.GothamBold,
+		TextSize = 10,
+	}, window)
+
+	-- Big page heading with a one line description; the search sits on the right.
+	local headingWidth = -(sideWidth + 28 + searchWidth + 24)
+	UI.pageTitle = newInstance("TextLabel", {
+		Position = UDim2.fromOffset(sideWidth + 28, 42),
+		Size = UDim2.new(1, headingWidth, 0, 26),
+		BackgroundTransparency = 1,
+		Text = "",
+		TextColor3 = COLORS.text,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+		Font = Enum.Font.GothamBold,
+		TextSize = 20,
+	}, window)
+	UI.pageSub = newInstance("TextLabel", {
+		Position = UDim2.fromOffset(sideWidth + 28, 68),
+		Size = UDim2.new(1, headingWidth, 0, 16),
+		BackgroundTransparency = 1,
+		Text = "",
+		TextColor3 = COLORS.dim,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+		Font = Enum.Font.Gotham,
+		TextSize = 11,
+	}, window)
 
 	-- Search bar above the pages.
 	local searchFrame = newInstance("Frame", {
 		AnchorPoint = Vector2.new(1, 0),
-		Position = UDim2.new(1, -10, 0, 46),
+		Position = UDim2.new(1, -14, 0, 48),
 		Size = UDim2.fromOffset(searchWidth, 28),
 		BackgroundColor3 = COLORS.frost,
 		BackgroundTransparency = 0.5,
@@ -6414,8 +6796,8 @@ function CompLarper.buildGui()
 	end)
 
 	local content = newInstance("Frame", {
-		Position = UDim2.fromOffset(10, 84),
-		Size = UDim2.new(1, -20, 1, -92),
+		Position = UDim2.fromOffset(sideWidth + 24, 96),
+		Size = UDim2.new(1, -(sideWidth + 38), 1, -(96 + 32)),
 		BackgroundTransparency = 1,
 		ClipsDescendants = true,
 	}, window)
@@ -7249,6 +7631,7 @@ local STEPS = {
 	"updateBackground",
 	"updateFx",
 	"updateIsland",
+	"updateFooter",
 	"updateBlockController",
 	"resyncBlock",
 	"updateCounterBait",
