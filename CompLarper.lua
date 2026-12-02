@@ -6153,7 +6153,7 @@ CompLarper.draw = {
 	selected = nil,
 	reach = shared.CompLarperReach or 36,
 	measured = shared.CompLarperReach ~= nil,
-	enemyDist = 8,
+	enemyDist = 6,
 	run = nil,
 }
 
@@ -6299,7 +6299,7 @@ function CompLarper.refreshPad()
 	end
 
 	local source = draw.measured and "measured" or "estimated"
-	ui.hint.Text = string.format("drag from the white dot to draw. hold shift for a straight line\none dash reaches %.1f studs (%s)", draw.reach, source)
+	ui.hint.Text = string.format("press and drag on the pad to draw from the white dot. hold shift for a straight line\none dash reaches %.1f studs (%s)", draw.reach, source)
 end
 
 ---Rebuild the saved list.
@@ -6353,18 +6353,17 @@ local function pointerPosition(input)
 	return userInputService:GetMouseLocation()
 end
 
----Pad coordinates in studs for a screen position, held inside the dash circle.
+---Where the pen is after the pointer moved: the end of the line plus the pointer's movement, held inside the dash circle.
 ---@param position Vector2
 ---@return number, number
-local function padToStuds(position)
-	local pad = UI.drawPad.pad
-	local scale = CompLarper.draw.reach / PAD_RADIUS
-	local x = (position.X - pad.AbsolutePosition.X - PAD_SIZE / 2) * scale
-	local y = -(position.Y - pad.AbsolutePosition.Y - PAD_SIZE / 2) * scale
+local function penStuds(position)
+	local draw = CompLarper.draw
+	local scale = draw.reach / PAD_RADIUS
+	local x = draw.penX + (position.X - draw.penFrom.X) * scale
+	local y = draw.penY - (position.Y - draw.penFrom.Y) * scale
 	local length = math.sqrt(x * x + y * y)
-	if length > CompLarper.draw.reach then
-		local clamp = CompLarper.draw.reach / length
-		x, y = x * clamp, y * clamp
+	if length > draw.reach then
+		x, y = x * draw.reach / length, y * draw.reach / length
 	end
 
 	return x, y
@@ -6387,7 +6386,7 @@ end
 ---@param input InputObject
 function CompLarper.dragPattern(input)
 	local draw = CompLarper.draw
-	local x, y = padToStuds(pointerPosition(input))
+	local x, y = penStuds(pointerPosition(input))
 
 	if userInputService:IsKeyDown(Enum.KeyCode.LeftShift) or userInputService:IsKeyDown(Enum.KeyCode.RightShift) then
 		-- Straight line: only the start of the stroke and the pointer count.
@@ -6665,20 +6664,19 @@ function CompLarper.buildDrawPad()
 		TextSize = 12,
 	}, root)
 
-	-- Drawing: a drag has to start at the end of the path, the white dot for the first stroke.
+	-- Drawing: press anywhere on the pad and drag; the pen starts at the end of your line,
+	-- the white dot for the first stroke, and moves the way your finger or mouse moves.
 	connect(pad.InputBegan, function(input)
 		local kind = input.UserInputType
 		if draw.drawing or (kind ~= Enum.UserInputType.MouseButton1 and kind ~= Enum.UserInputType.Touch) then
 			return
 		end
 
-		local x, y = padToStuds(pointerPosition(input))
 		local last = draw.points[#draw.points]
-		local lastX, lastY = last and last.x or 0, last and last.y or 0
-		if math.sqrt((x - lastX) ^ 2 + (y - lastY) ^ 2) <= 5 then
-			draw.drawing = input
-			table.insert(draw.strokes, #draw.points)
-		end
+		draw.penX, draw.penY = last and last.x or 0, last and last.y or 0
+		draw.penFrom = pointerPosition(input)
+		draw.drawing = input
+		table.insert(draw.strokes, #draw.points)
 	end)
 	connect(userInputService.InputChanged, function(input)
 		local kind = input.UserInputType
@@ -6704,12 +6702,8 @@ function CompLarper.openDrawPad()
 		CompLarper.buildDrawPad()
 	end
 
-	-- Show the enemy where they really stand when one is near.
-	local _, myRoot = getMe()
-	local target = myRoot and getNearestTarget(myRoot, 90)
-	if target then
-		draw.enemyDist = math.clamp((target.Position - myRoot.Position).Magnitude, 3, draw.reach * 0.9)
-	end
+	-- The red dot stays close to the white dot, like a real swing range.
+	draw.enemyDist = 6
 
 	UI.drawPad.root.Visible = true
 	CompLarper.refreshPad()
