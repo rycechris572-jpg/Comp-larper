@@ -6044,107 +6044,541 @@ local function resetFlag(name)
 	return pcall(setfflag, name, entry.original)
 end
 
----Add a row with a text box on the right.
----@param card Frame
----@param title string
----@param subtitle string?
----@param placeholder string
----@return TextBox
-local function addInput(card, title, subtitle, placeholder)
-	local row = createRow(card, title, subtitle)
-	local holder = newInstance("Frame", {
-		AnchorPoint = Vector2.new(1, 0.5),
-		Position = UDim2.fromScale(1, 0.5),
-		Size = UDim2.fromOffset(150, 24),
-		BackgroundColor3 = COLORS.off,
-		BorderSizePixel = 0,
-	}, row)
-	corner(holder, 6)
-	newInstance("UIPadding", { PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8) }, holder)
-
-	return newInstance("TextBox", {
-		Size = UDim2.fromScale(1, 1),
-		BackgroundTransparency = 1,
-		Text = "",
-		PlaceholderText = placeholder,
-		PlaceholderColor3 = COLORS.dim,
-		TextColor3 = COLORS.text,
-		TextXAlignment = Enum.TextXAlignment.Left,
-		TextTruncate = Enum.TextTruncate.AtEnd,
-		ClearTextOnFocus = false,
-		Font = Enum.Font.GothamMedium,
-		TextSize = 11,
-	}, holder)
-end
-
----Build the FFlags page.
+---Build the FFlags page: a Voidstrap style flag grid with a toolbar, dialogs and presets.
 ---@param content Frame
 ---@param sidebar Frame
 function buildFlagPage(content, sidebar)
 	local flagPage = addPage("FFlags", 6, content, sidebar)
 	local status = "Ready"
+	local selected = nil
+	local showPresets = false
+	local filter = ""
+	local refresh
 
-	local editor = addSection(flagPage, "Editor")
-	local nameBox = addInput(editor, "Flag Name", "Full name, like DFIntTaskSchedulerTargetFps", "FlagName")
-	local valueBox = addInput(editor, "Value", "True / False, a number or text", "Value")
+	---Every spelling of a flag name the executor might use.
+	---@param name string
+	---@return string[]
+	local function variants(name)
+		local list = { name }
+		for _, prefix in ipairs(FLAG_PREFIXES) do
+			if name:find(prefix) then
+				table.insert(list, (name:gsub(prefix, "")))
+			end
+		end
 
-	local applied = addSection(flagPage, "Applied")
+		return list
+	end
 
-	local function refreshApplied()
-		for _, child in ipairs(applied:GetChildren()) do
-			if child:IsA("GuiObject") and child.LayoutOrder > 1 then
+	-- Which preset a flag belongs to, shown in the Preset column.
+	local presetOf = {}
+	for _, preset in ipairs(FLAG_PRESETS) do
+		for _, flag in ipairs(preset.flags) do
+			for _, name in ipairs(variants(flag[1])) do
+				presetOf[name] = preset.title
+			end
+		end
+	end
+
+	---Make a flat button for the toolbar and the dialogs.
+	local function makeButton(parent, text, width, order, callback, primary)
+		local button = newInstance("TextButton", {
+			Size = UDim2.fromOffset(width, 26),
+			BackgroundColor3 = primary and COLORS.accentDark or COLORS.off,
+			BorderSizePixel = 0,
+			Text = text,
+			TextColor3 = COLORS.text,
+			Font = Enum.Font.GothamMedium,
+			TextSize = 12,
+			LayoutOrder = order,
+		}, parent)
+		corner(button, 6)
+		if primary then
+			themeBind(button, "BackgroundColor3", "accentDark")
+		end
+
+		connect(button.MouseButton1Click, callback)
+		return button
+	end
+
+	---Make a dark input box with a placeholder.
+	local function makeBox(parent, placeholder, height, order, multiline)
+		local holder = newInstance("Frame", {
+			Size = UDim2.new(1, 0, 0, height),
+			BackgroundColor3 = COLORS.ink,
+			BackgroundTransparency = 0.35,
+			BorderSizePixel = 0,
+			LayoutOrder = order,
+		}, parent)
+		corner(holder, 6)
+		outline(holder, 0.85)
+		newInstance("UIPadding", {
+			PaddingLeft = UDim.new(0, 8),
+			PaddingRight = UDim.new(0, 8),
+			PaddingTop = UDim.new(0, multiline and 6 or 0),
+		}, holder)
+
+		return newInstance("TextBox", {
+			Size = UDim2.fromScale(1, 1),
+			BackgroundTransparency = 1,
+			Text = "",
+			PlaceholderText = placeholder,
+			PlaceholderColor3 = COLORS.dim,
+			TextColor3 = COLORS.text,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			TextYAlignment = multiline and Enum.TextYAlignment.Top or Enum.TextYAlignment.Center,
+			TextWrapped = multiline == true,
+			MultiLine = multiline == true,
+			TextTruncate = multiline and Enum.TextTruncate.None or Enum.TextTruncate.AtEnd,
+			ClearTextOnFocus = false,
+			Font = multiline and Enum.Font.Code or Enum.Font.GothamMedium,
+			TextSize = multiline and 11 or 12,
+		}, holder)
+	end
+
+	-- One wide card holds the whole editor so the section can collapse as a unit.
+	local card = addSection(flagPage, "Fast Flag Editor")
+	local editor = newInstance("Frame", {
+		Size = UDim2.new(1, 0, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		BackgroundTransparency = 1,
+		LayoutOrder = nextOrder(card),
+	}, card)
+	newInstance("UIListLayout", { Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder }, editor)
+	newInstance("UIPadding", {
+		PaddingTop = UDim.new(0, 4),
+		PaddingBottom = UDim.new(0, 12),
+		PaddingLeft = UDim.new(0, 12),
+		PaddingRight = UDim.new(0, 12),
+	}, editor)
+
+	local section = UI.sectionOf[card]
+	table.insert(section.rows, { row = editor, text = "fast flag editor fflags flags voidstrap" })
+	if section.collapsed then
+		refreshSection(section)
+	end
+
+	-- Search bar.
+	local searchBox = makeBox(editor, "Search flags", 28, 1, false)
+	connect(searchBox:GetPropertyChangedSignal("Text"), function()
+		filter = searchBox.Text
+		refresh()
+	end)
+
+	-- Toolbar.
+	local toolbar = newInstance("Frame", {
+		Size = UDim2.new(1, 0, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		BackgroundTransparency = 1,
+		LayoutOrder = 2,
+	}, editor)
+	newInstance("UIListLayout", {
+		FillDirection = Enum.FillDirection.Horizontal,
+		Padding = UDim.new(0, 6),
+		Wraps = true,
+		SortOrder = Enum.SortOrder.LayoutOrder,
+	}, toolbar)
+
+	-- Dialogs: only one is open at a time.
+	local function makeDialog(title, order)
+		local dialog = newInstance("Frame", {
+			Size = UDim2.new(1, 0, 0, 0),
+			AutomaticSize = Enum.AutomaticSize.Y,
+			BackgroundColor3 = COLORS.ink,
+			BackgroundTransparency = 0.45,
+			BorderSizePixel = 0,
+			Visible = false,
+			LayoutOrder = order,
+		}, editor)
+		corner(dialog, 10)
+		outline(dialog, 0.8)
+		newInstance("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, dialog)
+		newInstance("UIPadding", {
+			PaddingTop = UDim.new(0, 10),
+			PaddingBottom = UDim.new(0, 10),
+			PaddingLeft = UDim.new(0, 10),
+			PaddingRight = UDim.new(0, 10),
+		}, dialog)
+		newInstance("TextLabel", {
+			Size = UDim2.new(1, 0, 0, 18),
+			BackgroundTransparency = 1,
+			Text = title,
+			TextColor3 = COLORS.text,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			Font = Enum.Font.GothamBold,
+			TextSize = 13,
+			LayoutOrder = 1,
+		}, dialog)
+
+		local buttons = newInstance("Frame", {
+			Size = UDim2.new(1, 0, 0, 26),
+			BackgroundTransparency = 1,
+			LayoutOrder = 10,
+		}, dialog)
+		newInstance("UIListLayout", {
+			FillDirection = Enum.FillDirection.Horizontal,
+			Padding = UDim.new(0, 6),
+			SortOrder = Enum.SortOrder.LayoutOrder,
+		}, buttons)
+
+		return dialog, buttons
+	end
+
+	local addDialog, addButtons = makeDialog("Add New Flag", 3)
+	local nameBox = makeBox(addDialog, "Flag name, like DFIntTaskSchedulerTargetFps", 28, 2, false)
+	local valueBox = makeBox(addDialog, "Value: True, False, a number or text", 28, 3, false)
+
+	local importDialog, importButtons = makeDialog("Import JSON", 4)
+	local importBox = makeBox(importDialog, '{ "DFIntTaskSchedulerTargetFps": "9999" }', 96, 2, true)
+
+	local function showDialog(which)
+		addDialog.Visible = which == "add"
+		importDialog.Visible = which == "import"
+	end
+
+	-- Table header.
+	local header = newInstance("Frame", {
+		Size = UDim2.new(1, 0, 0, 24),
+		BackgroundTransparency = 1,
+		LayoutOrder = 5,
+	}, editor)
+	for _, column in ipairs({
+		{ "NAME", UDim2.new(0, 8, 0, 0), UDim2.new(0.5, -8, 1, 0) },
+		{ "VALUE", UDim2.new(0.5, 8, 0, 0), UDim2.new(0.32, -8, 1, 0) },
+		{ "PRESET", UDim2.new(0.82, 0, 0, 0), UDim2.new(0.18, 0, 1, 0) },
+	}) do
+		newInstance("TextLabel", {
+			Position = column[2],
+			Size = column[3],
+			BackgroundTransparency = 1,
+			Text = column[1],
+			TextColor3 = COLORS.dim,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			Font = Enum.Font.GothamBold,
+			TextSize = 10,
+		}, header)
+	end
+
+	local underline = newInstance("Frame", {
+		AnchorPoint = Vector2.new(0, 1),
+		Position = UDim2.fromScale(0, 1),
+		Size = UDim2.new(1, 0, 0, 1),
+		BackgroundTransparency = 0.5,
+		BorderSizePixel = 0,
+	}, header)
+	themeBind(underline, "BackgroundColor3")
+
+	-- The grid.
+	local list = newInstance("ScrollingFrame", {
+		Size = UDim2.new(1, 0, 0, 250),
+		BackgroundColor3 = COLORS.ink,
+		BackgroundTransparency = 0.55,
+		BorderSizePixel = 0,
+		ScrollBarThickness = 3,
+		AutomaticCanvasSize = Enum.AutomaticSize.Y,
+		CanvasSize = UDim2.new(),
+		LayoutOrder = 6,
+	}, editor)
+	corner(list, 8)
+	themeBind(list, "ScrollBarImageColor3", "accentDark")
+	newInstance("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder }, list)
+
+	local footer = newInstance("TextLabel", {
+		Size = UDim2.new(1, 0, 0, 16),
+		BackgroundTransparency = 1,
+		Text = "",
+		TextColor3 = COLORS.dim,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		Font = Enum.Font.Gotham,
+		TextSize = 11,
+		LayoutOrder = 7,
+	}, editor)
+
+	---Add one row to the grid: name to pick it, value to edit it, preset it belongs to.
+	local function addRow(index, entry)
+		local isSelected = selected == entry.name
+		local row = newInstance("Frame", {
+			Size = UDim2.new(1, 0, 0, 28),
+			BackgroundColor3 = isSelected and COLORS.accent or COLORS.card,
+			BackgroundTransparency = isSelected and 0.7 or (index % 2 == 0 and 0.6 or 0.85),
+			BorderSizePixel = 0,
+			LayoutOrder = index,
+		}, list)
+
+		local pick = newInstance("TextButton", {
+			Size = UDim2.new(0.5, 0, 1, 0),
+			BackgroundTransparency = 1,
+			Text = "",
+			AutoButtonColor = false,
+		}, row)
+		newInstance("TextLabel", {
+			Position = UDim2.fromOffset(8, 0),
+			Size = UDim2.new(1, -12, 1, 0),
+			BackgroundTransparency = 1,
+			Text = entry.name,
+			TextColor3 = entry.applied and COLORS.text or COLORS.dim,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			TextTruncate = Enum.TextTruncate.AtEnd,
+			Font = Enum.Font.GothamMedium,
+			TextSize = 12,
+		}, pick)
+
+		local holder = newInstance("Frame", {
+			AnchorPoint = Vector2.new(0, 0.5),
+			Position = UDim2.new(0.5, 8, 0.5, 0),
+			Size = UDim2.new(0.32, -8, 0, 22),
+			BackgroundColor3 = COLORS.off,
+			BackgroundTransparency = 0.3,
+			BorderSizePixel = 0,
+		}, row)
+		corner(holder, 5)
+		newInstance("UIPadding", { PaddingLeft = UDim.new(0, 6), PaddingRight = UDim.new(0, 6) }, holder)
+		local box = newInstance("TextBox", {
+			Size = UDim2.fromScale(1, 1),
+			BackgroundTransparency = 1,
+			Text = entry.value,
+			TextColor3 = entry.applied and COLORS.good or COLORS.dim,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			TextTruncate = Enum.TextTruncate.AtEnd,
+			ClearTextOnFocus = false,
+			Font = Enum.Font.Code,
+			TextSize = 12,
+		}, holder)
+
+		newInstance("TextLabel", {
+			Position = UDim2.fromScale(0.82, 0),
+			Size = UDim2.fromScale(0.18, 1),
+			BackgroundTransparency = 1,
+			Text = entry.preset or "-",
+			TextColor3 = COLORS.dim,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			TextTruncate = Enum.TextTruncate.AtEnd,
+			Font = Enum.Font.Gotham,
+			TextSize = 11,
+		}, row)
+
+		-- Rows are rebuilt often, so their connections die with them.
+		pick.MouseButton1Click:Connect(function()
+			selected = not isSelected and entry.name or nil
+			refresh()
+		end)
+		box.FocusLost:Connect(function()
+			if box.Text == entry.value then
+				return
+			end
+
+			local ok, message = applyFlag(entry.name, box.Text)
+			status = message
+			notify(message, ok and "good" or "bad")
+			refresh()
+		end)
+	end
+
+	function refresh()
+		for _, child in ipairs(list:GetChildren()) do
+			if child:IsA("GuiObject") then
 				child:Destroy()
 			end
 		end
-		orders[applied] = 1
 
+		local entries = {}
+		local modified = 0
+		for name, applied in pairs(appliedFlags) do
+			modified += 1
+			table.insert(entries, { name = name, value = tostring(applied.value), applied = true, preset = presetOf[name] })
+		end
+
+		-- Preset flags that are not touched yet, shown dim with their current value.
+		if showPresets then
+			for _, preset in ipairs(FLAG_PRESETS) do
+				for _, flag in ipairs(preset.flags) do
+					local touched = false
+					for _, name in ipairs(variants(flag[1])) do
+						touched = touched or appliedFlags[name] ~= nil
+					end
+
+					if not touched then
+						table.insert(entries, { name = flag[1], value = readFlag(flag[1]) or "?", applied = false, preset = preset.title })
+					end
+				end
+			end
+		end
+
+		table.sort(entries, function(left, right)
+			return left.name < right.name
+		end)
+
+		local query = filter:lower()
+		local shown = 0
+		for _, entry in ipairs(entries) do
+			if query == "" or entry.name:lower():find(query, 1, true) or entry.value:lower():find(query, 1, true) then
+				shown += 1
+				addRow(shown, entry)
+			end
+		end
+
+		if shown == 0 then
+			newInstance("TextLabel", {
+				Size = UDim2.new(1, 0, 0, 44),
+				BackgroundTransparency = 1,
+				Text = query ~= "" and "No flags match" or "No flags yet. Add New or Import JSON.",
+				TextColor3 = COLORS.dim,
+				Font = Enum.Font.Gotham,
+				TextSize = 12,
+			}, list)
+		end
+
+		footer.Text = string.format("%d shown  •  %d modified  •  %s", shown, modified, status)
+		refreshSearch()
+	end
+
+	-- Toolbar buttons.
+	makeButton(toolbar, "Add New", 74, 1, function()
+		showDialog(not addDialog.Visible and "add" or nil)
+	end, true)
+	makeButton(toolbar, "Import JSON", 92, 2, function()
+		showDialog(not importDialog.Visible and "import" or nil)
+	end)
+	makeButton(toolbar, "Export JSON", 92, 3, function()
 		local names = {}
 		for name in pairs(appliedFlags) do
 			table.insert(names, name)
 		end
 		table.sort(names)
 
-		for _, name in ipairs(names) do
-			local entry = appliedFlags[name]
-			local subtitle = string.format("%s  (was %s)", entry.value, tostring(entry.original or "unknown"))
-			addAction(applied, name, subtitle, "Reset", function()
-				local restored = resetFlag(name)
-				status = restored and ("Reset " .. name) or "No original, restart to restore"
-				notify(status, restored and "good" or "bad")
-				refreshApplied()
-			end)
-		end
-
 		if #names == 0 then
-			createRow(applied, "Nothing applied")
-		end
-
-		refreshSearch()
-	end
-
-	addAction(editor, "Apply", "Set the flag to the value", "Apply", function()
-		local ok, message = applyFlag(nameBox.Text, valueBox.Text)
-		status = message
-		notify(message, ok and "good" or "bad")
-		refreshApplied()
-	end)
-	addAction(editor, "Read", "Load the current value into the box", "Read", function()
-		local resolved, value = resolveFlag((nameBox.Text:gsub("%s", "")))
-		if not resolved then
-			status = "Unknown flag"
+			status = "Nothing to export"
 			notify(status, "bad")
+			refresh()
 			return
 		end
 
-		nameBox.Text = resolved
-		valueBox.Text = value
-		status = resolved .. " = " .. value
+		local lines = {}
+		for index, name in ipairs(names) do
+			lines[index] = string.format("\t%s: %s", httpService:JSONEncode(name), httpService:JSONEncode(tostring(appliedFlags[name].value)))
+		end
+
+		local json = "{\n" .. table.concat(lines, ",\n") .. "\n}"
+		local copied = setclipboard and pcall(setclipboard, json)
+		local saved = false
+		if writefile then
+			if makefolder and isfolder and not isfolder("CompLarper") then
+				pcall(makefolder, "CompLarper")
+			end
+
+			saved = pcall(writefile, "CompLarper/FastFlags.json", json)
+		end
+
+		status = string.format("Exported %d flags%s%s", #names, copied and ", copied" or "", saved and ", saved to CompLarper/FastFlags.json" or "")
+		notify(status, "good")
+		refresh()
 	end)
-	addInfo(editor, "Result", function()
-		return status
+	makeButton(toolbar, "Delete Selected", 108, 4, function()
+		if not selected or not appliedFlags[selected] then
+			notify(selected and "That flag is not modified" or "Select a flag first", "bad")
+			return
+		end
+
+		local name = selected
+		local restored = resetFlag(name)
+		selected = nil
+		status = restored and ("Reset " .. name) or ("Removed " .. name .. ", no original to restore")
+		notify(status, restored and "good" or "dim")
+		refresh()
 	end)
 
-	local presets = addSection(flagPage, "Quick Flags")
+	local resetArmed = false
+	local resetButton
+	resetButton = makeButton(toolbar, "Reset All", 80, 5, function()
+		-- Two clicks so a stray tap cannot wipe every flag.
+		if not resetArmed then
+			resetArmed = true
+			resetButton.Text = "Sure?"
+			task.delay(2, function()
+				resetArmed = false
+				if resetButton.Parent then
+					resetButton.Text = "Reset All"
+				end
+			end)
+			return
+		end
+
+		resetArmed = false
+		resetButton.Text = "Reset All"
+		local names = {}
+		for name in pairs(appliedFlags) do
+			table.insert(names, name)
+		end
+
+		for _, name in ipairs(names) do
+			resetFlag(name)
+		end
+
+		selected = nil
+		status = "Reset " .. #names .. " flags"
+		notify(status, "good")
+		refresh()
+	end)
+
+	local presetButton
+	presetButton = makeButton(toolbar, "Presets: Off", 100, 6, function()
+		showPresets = not showPresets
+		presetButton.Text = showPresets and "Presets: On" or "Presets: Off"
+		refresh()
+	end)
+
+	-- Add New dialog.
+	makeButton(addButtons, "Add", 70, 1, function()
+		local ok, message = applyFlag(nameBox.Text, valueBox.Text)
+		status = message
+		notify(message, ok and "good" or "bad")
+		if ok then
+			nameBox.Text, valueBox.Text = "", ""
+			showDialog(nil)
+		end
+
+		refresh()
+	end, true)
+	makeButton(addButtons, "Cancel", 70, 2, function()
+		showDialog(nil)
+	end)
+
+	-- Import JSON dialog.
+	makeButton(importButtons, "Import", 70, 1, function()
+		local ok, data = pcall(function()
+			return httpService:JSONDecode(importBox.Text)
+		end)
+
+		if not ok or type(data) ~= "table" then
+			status = "That is not valid JSON"
+			notify(status, "bad")
+			refresh()
+			return
+		end
+
+		local total, done = 0, 0
+		for name, value in pairs(data) do
+			total += 1
+			local text = type(value) == "boolean" and (value and "True" or "False") or tostring(value)
+			if applyFlag(tostring(name), text) then
+				done += 1
+			end
+		end
+
+		status = string.format("Imported %d of %d flags", done, total)
+		notify(status, done > 0 and "good" or "bad")
+		if done > 0 then
+			importBox.Text = ""
+			showDialog(nil)
+		end
+
+		refresh()
+	end, true)
+	makeButton(importButtons, "Cancel", 70, 2, function()
+		showDialog(nil)
+	end)
+
+	-- Presets: one tap applies every flag in the group.
+	local presets = addSection(flagPage, "Presets")
 	for _, preset in ipairs(FLAG_PRESETS) do
 		addAction(presets, preset.title, preset.subtitle, "Apply", function()
 			local failed = 0
@@ -6158,27 +6592,11 @@ function buildFlagPage(content, sidebar)
 			status = failed == 0 and (preset.title .. " applied")
 				or string.format("%s: %d/%d set, %d missing", preset.title, total - failed, total, failed)
 			notify(status, failed < total and "good" or "bad")
-			refreshApplied()
+			refresh()
 		end)
 	end
 
-	local tools = addSection(flagPage, "Tools")
-	addAction(tools, "Reset All", "Restore every flag this editor changed", "Reset", function()
-		local names = {}
-		for name in pairs(appliedFlags) do
-			table.insert(names, name)
-		end
-
-		for _, name in ipairs(names) do
-			resetFlag(name)
-		end
-
-		status = "Reset " .. #names .. " flags"
-		notify(status, "good")
-		refreshApplied()
-	end, true)
-
-	refreshApplied()
+	refresh()
 end
 end
 
