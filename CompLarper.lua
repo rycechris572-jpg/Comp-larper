@@ -191,6 +191,8 @@ local Settings = {
 	blockHold = 0.35,
 	blockLead = 0.1,
 	faceCheck = false,
+	blockFacing = true,
+	blockFacingDot = 0.3,
 	selfGrace = 0.1,
 	blockTail = 0.25,
 	blockPredict = true,
@@ -1500,6 +1502,61 @@ function CompLarper.enemySwinging(root)
 	return false
 end
 
+---Dot of an enemy's flat look direction with the direction to us; 1 is head on.
+---@param root BasePart
+---@param toUs Vector3
+---@return number
+function CompLarper.facingDot(root, toUs)
+	local flat = Vector3.new(toUs.X, 0, toUs.Z)
+	local look = Vector3.new(root.CFrame.LookVector.X, 0, root.CFrame.LookVector.Z)
+	if flat.Magnitude < 0.1 or look.Magnitude < 0.1 then
+		return 1
+	end
+
+	return look.Unit:Dot(flat.Unit)
+end
+
+---Check whether an enemy is aimed at us closely enough to be swinging at us.
+---@param root BasePart
+---@param toUs Vector3
+---@param distance number
+---@return boolean
+function CompLarper.facesUs(root, toUs, distance)
+	if not Settings.blockFacing or distance <= 4 then
+		return true
+	end
+
+	return CompLarper.facingDot(root, toUs) >= Settings.blockFacingDot
+end
+
+---Put block back up after our own swing, unless it landed or they are not coming for us.
+---@param enemyRoot BasePart
+---@param since number When our swing went out.
+function CompLarper.reblock(enemyRoot, since)
+	local _, myRoot = getMe()
+	local character = enemyRoot.Parent
+	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+	if not (myRoot and humanoid) then
+		return
+	end
+
+	if (enemyHurtAt[humanoid] or 0) >= since then
+		log("re-block skipped: our M1 landed")
+		return
+	end
+
+	if character:FindFirstChild("Ragdoll") or (enemyRoot.Position - myRoot.Position).Magnitude > Settings.blockRange then
+		return
+	end
+
+	if not CompLarper.canThreaten(enemyRoot, "ATTACK", true) then
+		log("re-block skipped: they are not aimed at us")
+		return
+	end
+
+	requestBlock(Settings.catchReblockTime)
+end
+
 function CompLarper.onDashEnded(entry, silent)
 	if entry.holding then
 		entry.holding = false
@@ -2104,10 +2161,7 @@ function CompLarper.updateDashes()
 				if Settings.catchReblock and Settings.autoBlock then
 					local enemyRoot = entry.root
 					task.delay(Settings.catchRecover, function()
-						local _, currentRoot = getMe()
-						if currentRoot and enemyRoot.Parent and (enemyRoot.Position - currentRoot.Position).Magnitude <= Settings.blockRange then
-							requestBlock(Settings.catchReblockTime)
-						end
+						CompLarper.reblock(enemyRoot, catchAt)
 					end)
 				end
 			end
@@ -2388,6 +2442,7 @@ local function firePunish(entry, why)
 	-- Auto block holds F through the swing; an M1 with block down only blocks.
 	dropBlock()
 	CompLarper.stats.punishes += 1
+	local punishAt = os.clock()
 	clickM1(string.format("punish %s (%s)", entry.punish, why))
 	CompLarper.timeLog(string.format("punish M1 sent (%s)", why))
 
@@ -2395,10 +2450,7 @@ local function firePunish(entry, why)
 	if Settings.punishReblock and Settings.autoBlock then
 		local enemyRoot = entry.root
 		task.delay(Settings.catchRecover, function()
-			local _, currentRoot = getMe()
-			if currentRoot and enemyRoot.Parent and (enemyRoot.Position - currentRoot.Position).Magnitude <= Settings.blockRange then
-				requestBlock(Settings.catchReblockTime)
-			end
+			CompLarper.reblock(enemyRoot, punishAt)
 		end)
 	end
 end
@@ -2535,7 +2587,10 @@ function CompLarper.onThreatTrack(ctx)
 	end
 
 	-- Enemies facing away are not swinging at us.
-	local facing = not Settings.faceCheck or ctx.distance < 8 or ctx.root.CFrame.LookVector:Dot(ctx.offset.Unit) >= -0.1
+	local facing = CompLarper.facesUs(ctx.root, ctx.offset, ctx.distance)
+	if facing and Settings.faceCheck and ctx.distance >= 8 then
+		facing = ctx.root.CFrame.LookVector:Dot(ctx.offset.Unit) >= -0.1
+	end
 
 	-- Our own view cone: 360 blocks attackers from every direction.
 	local _, myRoot = getMe()
@@ -2553,6 +2608,7 @@ function CompLarper.onThreatTrack(ctx)
 		name = ctx.track.Name,
 		kind = ctx.kind,
 		root = ctx.root,
+		humanoid = humanoid,
 		startedAt = now,
 		t0 = ctx.t0,
 		length = ctx.track.Length,
@@ -2650,7 +2706,7 @@ function CompLarper.canThreaten(root, kind, strict)
 			return false
 		end
 
-		if Settings.faceCheck and distance >= 8 and facing < -0.1 then
+		if (Settings.faceCheck and distance >= 8 and facing < -0.1) or (Settings.blockFacing and distance > 4 and facing < Settings.blockFacingDot) then
 			return false
 		end
 	end
@@ -2766,6 +2822,21 @@ function CompLarper.updateThreats()
 
 			if ready then
 				entry.handled = true
+
+				-- Look again right before blocking: they may have turned away, or the
+				-- animation was only their reaction to our own hit.
+				local skipWhy = nil
+				if entry.kind ~= "BARRAGE" and not CompLarper.canThreaten(entry.root, entry.kind, true) then
+					skipWhy = "not aimed at us"
+				elseif entry.kind == "ATTACK" and not learned.m1[entry.id] and entry.humanoid and (enemyHurtAt[entry.humanoid] or 0) >= entry.startedAt - 0.3 and os.clock() - (CompLarper.lastM1At or 0) < 1.2 then
+					skipWhy = "reaction to our hit"
+				end
+
+				if skipWhy then
+					log(string.format("%s block skipped (%s)", entry.kind, skipWhy))
+					CompLarper.timeLog(string.format("block skipped: %s", skipWhy))
+					continue
+				end
 
 				-- Consec moves get dodged when evasive covers them.
 				local evaded = false
@@ -6004,6 +6075,8 @@ function CompLarper.buildGui()
 	addSwitch(block, "Auto Block", "Hold F when an attack starts", "autoBlock")
 	addKeybind(block, "Toggle Key", "Backspace clears it", "keyAutoBlock")
 	addSwitch(block, "Lock Target", "Turn at the attacker while blocking, off leaves your aim alone", "blockFace")
+	addSwitch(block, "Facing Check", "Only block enemies that are aimed at you", "blockFacing")
+	addSlider(block, "Facing Needed", "How squarely they must face you, higher ignores side swings", "blockFacingDot", 0, 0.8, 0.05, "")
 	addSlider(block, "Auto Block Rate", "100% blocks everything on time, lower misses more", "blockRate", 0, 100, 5, "%")
 	addSwitch(block, "Predict Approach", "Count enemies dashing in as in range before they arrive", "blockPredict")
 	addSlider(block, "Approach Time", "How far ahead to look when predicting the approach", "blockApproach", 0.1, 0.5, 0.05, "s")
