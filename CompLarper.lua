@@ -18,15 +18,15 @@ CompLarper.stats = { startedAt = os.clock(), blocks = 0, m1s = 0, punishes = 0, 
 local BLOCK_KEY = Enum.KeyCode.F
 local TOGGLE_KEY = Enum.KeyCode.RightShift
 local COLORS = {
-	bg = Color3.fromRGB(14, 10, 30),
-	side = Color3.fromRGB(22, 14, 42),
-	card = Color3.fromRGB(36, 22, 62),
-	frost = Color3.fromRGB(32, 20, 58),
+	bg = Color3.fromRGB(6, 6, 6),
+	side = Color3.fromRGB(10, 10, 10),
+	card = Color3.fromRGB(24, 24, 24),
+	frost = Color3.fromRGB(18, 18, 18),
 	accent = Color3.fromRGB(255, 150, 120),
 	accentDark = Color3.fromRGB(170, 70, 130),
 	text = Color3.fromRGB(235, 240, 248),
-	dim = Color3.fromRGB(190, 175, 215),
-	off = Color3.fromRGB(64, 48, 98),
+	dim = Color3.fromRGB(165, 165, 170),
+	off = Color3.fromRGB(46, 46, 48),
 	good = Color3.fromRGB(110, 231, 160),
 	now = Color3.fromRGB(250, 224, 110),
 	bad = Color3.fromRGB(255, 105, 125),
@@ -75,6 +75,7 @@ local TOGGLE_BINDS = {
 	{ setting = "punishBlock", key = "keyPunishBlock", title = "Punish M1" },
 	{ setting = "punishConsec", key = "keyPunishConsec", title = "Punish Consec" },
 	{ setting = "sideBoost", key = "keySideBoost", title = "Side Dash Boost" },
+	{ setting = "dashPredict", key = "keySideDashBlock", title = "Side Dash Block" },
 }
 -- Swings at or under this length count as M1s for Punish Blocked M1.
 local M1_MAX_LENGTH = 1.0
@@ -249,6 +250,9 @@ local Settings = {
 	blockFov = 360,
 	blockFace = true,
 	dashPredict = true,
+	blockCloseMode = false,
+	blockCloseRange = 20,
+	blockCloseMs = 0,
 	predictRange = 28,
 	predictReach = 11,
 	predictTail = 0.5,
@@ -257,6 +261,11 @@ local Settings = {
 	catchLock = 1.5,
 	catchZones = true,
 	catchCloseRange = 15,
+	catchCloseMode = false,
+	catchCloseMs = 0,
+	catchFarMode = false,
+	catchFarRange = 40,
+	catchFarMs = 150,
 	catchCloseDelay = 0,
 	catchFarDelay = 0.3,
 	catchAccurate = true,
@@ -279,6 +288,7 @@ local Settings = {
 	keyPunishBlock = "None",
 	keyPunishConsec = "None",
 	keySideBoost = "None",
+	keySideDashBlock = "None",
 	bdcCatch = false,
 	bdcRange = 25,
 	bdcReach = 12,
@@ -1687,6 +1697,27 @@ local function untrackDash(track, silent)
 	dashes[track] = nil
 end
 
+---Auto M1 catch only works with Close Mode or Far Mode picked.
+---@return boolean
+function CompLarper.catchActive()
+	return Settings.catchEnabled and (Settings.catchCloseMode or Settings.catchFarMode)
+end
+
+---Delay in seconds the close or far mode asks for at this distance, or nil when outside both.
+---@param distance number
+---@return number?
+function CompLarper.catchZoneDelay(distance)
+	if Settings.catchCloseMode and distance <= Settings.catchCloseRange then
+		return Settings.catchCloseMs / 1000
+	end
+
+	if Settings.catchFarMode and distance <= Settings.catchFarRange then
+		return Settings.catchFarMs / 1000
+	end
+
+	return nil
+end
+
 ---Start tracking a dash in range.
 ---@param ctx table
 local function onDashTrack(ctx)
@@ -1699,6 +1730,12 @@ local function onDashTrack(ctx)
 	else
 		enabled = Settings.catchEnabled or Settings.catchVisual or Settings.catchFace or Settings.dashPredict
 		range = math.max(Settings.catchRange, Settings.dashPredict and Settings.predictRange or 0)
+		if Settings.dashPredict and Settings.blockCloseMode then
+			range = math.max(range, Settings.blockCloseRange)
+		end
+		if Settings.catchEnabled then
+			range = math.max(range, Settings.catchCloseMode and Settings.catchCloseRange or 0, Settings.catchFarMode and Settings.catchFarRange or 0)
+		end
 	end
 
 	if not enabled or ctx.distance > range then
@@ -1772,9 +1809,9 @@ local function onDashTrack(ctx)
 	end
 
 	-- Already inside reach: M1 now instead of waiting for the next frame.
-	if kind ~= "FRONT" and Settings.catchSmart and entry.rolled and entry.slop < 0.02 then
+	if kind ~= "FRONT" and Settings.catchSmart and not (kind ~= "BACK" and (Settings.catchCloseMode or Settings.catchFarMode)) and entry.rolled and entry.slop < 0.02 then
 		local reach = kind == "BACK" and Settings.bdcReach or Settings.catchReach
-		local autoM1 = (kind == "BACK" and Settings.bdcCatch) or (kind ~= "BACK" and Settings.catchEnabled)
+		local autoM1 = (kind == "BACK" and Settings.bdcCatch) or (kind ~= "BACK" and CompLarper.catchActive())
 		local flat = Vector3.new(ctx.offset.X, 0, ctx.offset.Z).Magnitude
 		local _, myRoot = getMe()
 
@@ -2118,14 +2155,27 @@ function CompLarper.updateDashes()
 		local remainingDash = math.max(duration - elapsed, 0)
 		local armBonus = entry.armed and 2 or 0
 
+		-- Close mode: any side dash inside the range gets a block after the delay.
+		if Settings.dashPredict and Settings.blockCloseMode and sideDash and not entry.predicted and not entry.fired and flatDistance <= Settings.blockCloseRange and elapsed >= Settings.blockCloseMs / 1000 - lead then
+			entry.predicted = true
+
+			if Settings.blockFace then
+				startLock(entry.root, true)
+				updateLock(myRoot, true)
+			end
+
+			pressBlock(math.max(remainingDash, 0.2) + Settings.predictTail)
+			log(string.format("side dash close mode: block at %.1f studs", flatDistance))
+		end
+
 		-- Predictor: walk the whole dash path. M1 if they will be in reach, block if they
 		-- will only get near enough to hit us, and send it a ping early.
 		-- Once our own catch M1 went out the dash is dealt with, so no block goes up after it,
 		-- and a dasher who is not turned toward us is not coming for us.
 		local aimedAtUs = not entry.fired and CompLarper.facesUs(entry.root, -flatOffset, flatDistance)
 
-		if Settings.dashPredictor and Settings.dashPredict and sideDash and not entry.predicted and aimedAtUs and flatDistance <= Settings.predictRange then
-			local canCatch = Settings.catchEnabled and entry.rolled and Bot.pathIntercept(flatOffset, relativeVelocity, remainingDash, reach + armBonus)
+		if Settings.dashPredictor and Settings.dashPredict and not Settings.blockCloseMode and sideDash and not entry.predicted and aimedAtUs and flatDistance <= Settings.predictRange then
+			local canCatch = CompLarper.catchActive() and entry.rolled and Bot.pathIntercept(flatOffset, relativeVelocity, remainingDash, reach + armBonus)
 			local threat = Bot.pathIntercept(flatOffset, relativeVelocity, remainingDash, Settings.predictReach)
 			if threat and not canCatch and threat <= math.max(lookahead, 0) + 0.15 + (entry.armed and 0.1 or 0) then
 				entry.predicted = true
@@ -2143,7 +2193,7 @@ function CompLarper.updateDashes()
 		-- Side dash prediction for blocking: work out the closest they will come
 		-- along the dash, and have block up before they get there. Auto M1 catch
 		-- handles side dashes itself when it is on.
-		if not Settings.dashPredictor and Settings.dashPredict and (entry.kind == "RIGHT" or entry.kind == "LEFT") and not entry.predicted and not Settings.catchEnabled and aimedAtUs and flatDistance <= Settings.predictRange then
+		if not Settings.dashPredictor and Settings.dashPredict and not Settings.blockCloseMode and (entry.kind == "RIGHT" or entry.kind == "LEFT") and not entry.predicted and aimedAtUs and flatDistance <= Settings.predictRange then
 			local path = relativeVelocity * remainingDash
 			local pathLength = path.Magnitude
 			local closestAlong = pathLength > 0.1 and math.clamp(-flatOffset:Dot(path) / (pathLength * pathLength), 0, 1) or 0
@@ -2169,8 +2219,15 @@ function CompLarper.updateDashes()
 			eta = closing > 1 and math.max((flatDistance - reach) / closing - lookahead, 0) or math.huge
 		end
 
+		-- Close and far mode replace the timing: a fixed delay for the zone the target is in.
+		local zoneActive = entry.kind ~= "BACK" and (Settings.catchCloseMode or Settings.catchFarMode)
+		local zoneDelay = zoneActive and CompLarper.catchZoneDelay(flatDistance) or nil
+
 		local delay, remaining
-		if Settings.catchSmart then
+		if zoneActive then
+			delay = zoneDelay or 0
+			remaining = zoneDelay and (zoneDelay - elapsed) or math.huge
+		elseif Settings.catchSmart then
 			if not entry.baseDelay then
 				entry.baseDelay = math.clamp(eta < math.huge and eta + lookahead or 0.3, 0.15, 0.6)
 			end
@@ -2201,10 +2258,10 @@ function CompLarper.updateDashes()
 
 		-- Smart timing fires as soon as they are, or will be when the M1 lands,
 		-- inside hit reach. A target already inside reach gets hit at once.
-		local autoM1 = ((entry.kind == "BACK" and Settings.bdcCatch) or (entry.kind ~= "BACK" and Settings.catchEnabled)) and entry.rolled and os.clock() >= entry.notBefore
-		local timeOk = Settings.catchSmart or remaining <= lead
+		local autoM1 = ((entry.kind == "BACK" and Settings.bdcCatch) or (entry.kind ~= "BACK" and CompLarper.catchActive())) and entry.rolled and os.clock() >= entry.notBefore
+		local timeOk = (not zoneActive and Settings.catchSmart) or remaining <= lead
 		local interceptTime = Settings.dashPredictor and Bot.pathIntercept(flatOffset, relativeVelocity, remainingDash, reach + armBonus) or nil
-		local inReach = flatDistance <= reach or predictedDistance <= reach or (interceptTime ~= nil and interceptTime <= math.max(lookahead, 0))
+		local inReach = (zoneActive and zoneDelay ~= nil) or (not zoneActive and (flatDistance <= reach or predictedDistance <= reach or (interceptTime ~= nil and interceptTime <= math.max(lookahead, 0))))
 		-- Turn toward them a moment early so the M1 is already aimed when it goes out.
 		if autoM1 and Settings.catchFace and Settings.catchPreFace and not entry.fired and not entry.faced and remaining <= 0.25 then
 			entry.faced = true
@@ -3968,13 +4025,12 @@ end
 ---@param transparency number?
 ---@param thickness number?
 local function outline(parent, transparency, thickness)
-	local stroke = newInstance("UIStroke", {
-		Transparency = transparency or 0.85,
-		Thickness = thickness or 1,
+	return newInstance("UIStroke", {
+		Color = Color3.new(1, 1, 1),
+		Transparency = math.max(transparency or 0.85, 0.9),
+		Thickness = 1,
 		ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
 	}, parent)
-
-	return themeBind(stroke, "Color")
 end
 
 ---Slide a short message in from the corner of the screen.
@@ -4209,7 +4265,7 @@ local function refreshDecor(key)
 	for index = #list, 1, -1 do
 		local entry = list[index]
 		if entry.anchor.Parent then
-			entry.dot.Visible = modified
+			entry.dot.Visible = false
 		else
 			table.remove(list, index)
 		end
@@ -4285,7 +4341,7 @@ local function addPage(name, order, content, sidebar)
 	themeBind(page, "ScrollBarImageColor3", "accentDark")
 	newInstance("UIListLayout", {
 		FillDirection = Enum.FillDirection.Horizontal,
-		Padding = UDim.new(0, 8),
+		Padding = UDim.new(0, 12),
 		SortOrder = Enum.SortOrder.LayoutOrder,
 		VerticalAlignment = Enum.VerticalAlignment.Top,
 	}, page)
@@ -4297,12 +4353,12 @@ local function addPage(name, order, content, sidebar)
 	for index = 1, columnCount do
 		columns[index] = newInstance("Frame", {
 			Name = "Column" .. index,
-			Size = columnCount == 1 and UDim2.new(1, 0, 0, 0) or UDim2.new(0.5, -4, 0, 0),
+			Size = columnCount == 1 and UDim2.new(1, 0, 0, 0) or UDim2.new(0.5, -6, 0, 0),
 			AutomaticSize = Enum.AutomaticSize.Y,
 			BackgroundTransparency = 1,
 			LayoutOrder = index,
 		}, page)
-		newInstance("UIListLayout", { Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder }, columns[index])
+		newInstance("UIListLayout", { Padding = UDim.new(0, 12), SortOrder = Enum.SortOrder.LayoutOrder }, columns[index])
 	end
 	UI.pageColumns[page] = columns
 	newInstance("UIPadding", { PaddingTop = UDim.new(0, 2), PaddingBottom = UDim.new(0, 10), PaddingRight = UDim.new(0, 6) }, page)
@@ -4476,23 +4532,15 @@ local function addSection(page, title)
 	return card
 end
 
----Give a card a frosted glass look: a pale sheen from the top and a bright edge.
+---Give a card a clean look: a thin neutral edge, no sheen or glow.
 ---@param card GuiObject
 function CompLarper.frost(card)
-	newInstance("UIGradient", {
-		Color = ColorSequence.new({
-			ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 255, 255)),
-			ColorSequenceKeypoint.new(1, Color3.fromRGB(196, 178, 230)),
-		}),
-		Rotation = 90,
-	}, card)
-
-	-- Cards glow softly in the accent color.
-	themeBind(newInstance("UIStroke", {
-		Transparency = 0.45,
-		Thickness = 1.5,
+	newInstance("UIStroke", {
+		Color = Color3.new(1, 1, 1),
+		Transparency = 0.92,
+		Thickness = 1,
 		ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
-	}, card), "Color", "accentDark")
+	}, card)
 end
 
 ---Build a row with a title and a wrapped subtitle on the left; controls go on the right.
@@ -4508,15 +4556,15 @@ local function createRow(card, title, subtitle)
 		LayoutOrder = nextOrder(card),
 	}, card)
 	newInstance("UIPadding", {
-		PaddingTop = UDim.new(0, 7),
-		PaddingBottom = UDim.new(0, 7),
-		PaddingLeft = UDim.new(0, 12),
-		PaddingRight = UDim.new(0, 12),
+		PaddingTop = UDim.new(0, 10),
+		PaddingBottom = UDim.new(0, 10),
+		PaddingLeft = UDim.new(0, 14),
+		PaddingRight = UDim.new(0, 14),
 	}, row)
 
 	-- Hairline above each row; anchored to the top so the automatic size cannot feed back on it.
 	newInstance("Frame", {
-		Position = UDim2.fromOffset(0, -7),
+		Position = UDim2.fromOffset(0, -10),
 		Size = UDim2.new(1, 0, 0, 1),
 		BackgroundColor3 = Color3.new(1, 1, 1),
 		BackgroundTransparency = 0.94,
@@ -5306,8 +5354,8 @@ function CompLarper.recolorScene()
 	backdropGradient.Rotation = 90
 	if UI.flatBackdrop then
 		backdropGradient.Color = ColorSequence.new({
-			ColorSequenceKeypoint.new(0, Color3.fromRGB(26, 16, 54)),
-			ColorSequenceKeypoint.new(1, Color3.fromRGB(12, 8, 28)),
+			ColorSequenceKeypoint.new(0, Color3.fromRGB(10, 10, 10)),
+			ColorSequenceKeypoint.new(1, Color3.fromRGB(4, 4, 4)),
 		})
 		return
 	end
@@ -5586,24 +5634,8 @@ function CompLarper.toggleWindow()
 
 	UI.open = not UI.open
 	UI.token += 1
-	local token = UI.token
-	local target = Settings.uiScale
-
-	if UI.open then
-		CompLarper.setIsland(false)
-		window.Visible = true
-		UI.scale.Scale = target * 0.92
-		tweenService:Create(UI.scale, TweenInfo.new(0.28, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = target }):Play()
-		return
-	end
-
-	CompLarper.setIsland(true)
-	tween(UI.scale, { Scale = target * 0.92 }, QUICK)
-	task.delay(0.13, function()
-		if UI.token == token and window then
-			window.Visible = false
-		end
-	end)
+	UI.scale.Scale = Settings.uiScale
+	window.Visible = UI.open
 end
 
 ---Center the window and restore its default size.
@@ -6044,7 +6076,7 @@ end
 ---@param content Frame
 ---@param sidebar Frame
 function buildFlagPage(content, sidebar)
-	local flagPage = addPage("FFlags", 6, content, sidebar)
+	local flagPage = addPage("FFlags", 7, content, sidebar)
 	local status = "Ready"
 
 	local editor = addSection(flagPage, "Editor")
@@ -6149,8 +6181,15 @@ end
 ---@param content Frame
 ---@param sidebar Frame
 local function buildSecondaryPages(content, sidebar)
+	-- Movement.
+	local movementPage = addPage("Movement", 3, content, sidebar)
+	local boost = addSection(movementPage, "Side Dash Boost")
+	addSwitch(boost, "Side Dash Boost", "Makes your side dash longer", "sideBoost")
+	addKeybind(boost, "Toggle Key", "Backspace clears it", "keySideBoost")
+	addSlider(boost, "Boost Length", "How long your side dash lasts, 1 is normal and 2 is twice as long", "boostLength", 1, 2, 0.05, "x")
+
 	-- Timing.
-	local timingPage = addPage("Timing", 3, content, sidebar)
+	local timingPage = addPage("Timing", 4, content, sidebar)
 
 	local blockTiming = addSection(timingPage, "Block Timing")
 	addCycle(blockTiming, "Block After", "Auto learns it, Ping waits your average ping", "blockAfterMode", { "Auto", "Ping", "Fixed" })
@@ -6180,7 +6219,7 @@ local function buildSecondaryPages(content, sidebar)
 	addTextCard(timingPage, "Timing", "Animation Timings", CompLarper.timingText)
 
 	-- VFX.
-	local vfxPage = addPage("VFX", 4, content, sidebar)
+	local vfxPage = addPage("VFX", 5, content, sidebar)
 
 	local extra = addSection(vfxPage, "Extra VFX")
 	addSwitch(extra, "Hit Cracks", "Cracks spread over the ground under someone you hit", "fxCracks")
@@ -6200,7 +6239,7 @@ local function buildSecondaryPages(content, sidebar)
 	addCycle(emotes, "Emote Style", "Random picks a new one every emote", "fxEmoteStyle", { "Sparkles", "Rings", "Hearts", "Notes", "Fireflies", "Random" })
 
 	-- Whitelist.
-	local whitelistPage = addPage("Whitelist", 5, content, sidebar)
+	local whitelistPage = addPage("Whitelist", 6, content, sidebar)
 	local friends = addSection(whitelistPage, "Friends")
 	addSwitch(friends, "Friend Check", "Skip Roblox friends", "friendCheck")
 
@@ -6244,193 +6283,9 @@ local function buildSecondaryPages(content, sidebar)
 	buildFlagPage(content, sidebar)
 end
 
----Build the island bar that shows while the menu is closed.
-function CompLarper.buildIsland()
-	local island = newInstance("Frame", {
-		Name = "Island",
-		AnchorPoint = Vector2.new(0.5, 0),
-		Position = UDim2.new(0.5, 0, 0, -48),
-		Size = UDim2.fromOffset(300, 36),
-		BackgroundColor3 = Color3.fromRGB(8, 5, 20),
-		BackgroundTransparency = 0.05,
-		BorderSizePixel = 0,
-		ClipsDescendants = true,
-		Visible = false,
-	}, gui)
-	corner(island, 18)
-	outline(island, 0.35, 1.5)
-	UI.island = island
-	UI.islandOpen = false
-
-	UI.islandDot = newInstance("Frame", {
-		Position = UDim2.fromOffset(14, 13),
-		Size = UDim2.fromOffset(10, 10),
-		BackgroundColor3 = COLORS.good,
-		BorderSizePixel = 0,
-	}, island)
-	corner(UI.islandDot, 5)
-
-	UI.islandStatus = newInstance("TextLabel", {
-		Position = UDim2.fromOffset(30, 0),
-		Size = UDim2.fromOffset(80, 36),
-		BackgroundTransparency = 1,
-		Text = "ARMED",
-		TextColor3 = COLORS.text,
-		TextXAlignment = Enum.TextXAlignment.Left,
-		Font = Enum.Font.GothamBold,
-		TextSize = 11,
-	}, island)
-
-	themeBind(newInstance("TextLabel", {
-		Position = UDim2.new(0.5, -60, 0, 0),
-		Size = UDim2.fromOffset(120, 36),
-		BackgroundTransparency = 1,
-		Text = "COMP LARPER",
-		Font = Enum.Font.GothamBlack,
-		TextSize = 12,
-	}, island), "TextColor3")
-
-	UI.islandInfo = newInstance("TextLabel", {
-		AnchorPoint = Vector2.new(1, 0),
-		Position = UDim2.new(1, -14, 0, 0),
-		Size = UDim2.fromOffset(110, 36),
-		BackgroundTransparency = 1,
-		Text = "",
-		TextColor3 = COLORS.dim,
-		TextXAlignment = Enum.TextXAlignment.Right,
-		Font = Enum.Font.GothamMedium,
-		TextSize = 11,
-	}, island)
-
-	-- Quick toggles, shown when the island is expanded.
-	local chipRow = newInstance("Frame", {
-		Position = UDim2.fromOffset(12, 44),
-		Size = UDim2.new(1, -24, 0, 30),
-		BackgroundTransparency = 1,
-	}, island)
-	newInstance("UIListLayout", {
-		FillDirection = Enum.FillDirection.Horizontal,
-		HorizontalAlignment = Enum.HorizontalAlignment.Center,
-		Padding = UDim.new(0, 6),
-		SortOrder = Enum.SortOrder.LayoutOrder,
-	}, chipRow)
-
-	UI.islandChips = {}
-	for order, chip in ipairs({
-		{ "Block", "autoBlock" },
-		{ "Catch", "catchEnabled" },
-		{ "Punish", "punishBlock" },
-		{ "Evade", "autoEvasive" },
-	}) do
-		local button = newInstance("TextButton", {
-			Size = UDim2.fromOffset(72, 28),
-			Text = chip[1],
-			Font = Enum.Font.GothamBold,
-			TextSize = 12,
-			AutoButtonColor = false,
-			LayoutOrder = order,
-		}, chipRow)
-		corner(button, 14)
-
-		local function paint()
-			local on = Settings[chip[2]]
-			button.BackgroundColor3 = on and COLORS.accent or COLORS.off
-			button.TextColor3 = on and COLORS.ink or COLORS.text
-		end
-
-		paint()
-		table.insert(UI.islandChips, { paint = paint })
-		connect(button.MouseButton1Click, function()
-			Bot.toggle({ setting = chip[2], title = chip[1] })
-			paint()
-		end)
-	end
-
-	local menuButton = newInstance("TextButton", {
-		Size = UDim2.fromOffset(72, 28),
-		BackgroundColor3 = COLORS.card,
-		Text = "Menu",
-		TextColor3 = COLORS.text,
-		Font = Enum.Font.GothamBold,
-		TextSize = 12,
-		AutoButtonColor = false,
-		LayoutOrder = 9,
-	}, chipRow)
-	corner(menuButton, 14)
-	outline(menuButton, 0.4)
-	connect(menuButton.MouseButton1Click, CompLarper.toggleWindow)
-
-	-- Tapping the top row expands or folds the island.
-	local header = newInstance("TextButton", {
-		Size = UDim2.new(1, 0, 0, 36),
-		BackgroundTransparency = 1,
-		Text = "",
-		ZIndex = 3,
-	}, island)
-	connect(header.MouseButton1Click, function()
-		UI.islandOpen = not UI.islandOpen
-		tween(island, { Size = UDim2.fromOffset(UI.islandOpen and 420 or 300, UI.islandOpen and 84 or 36) }, SMOOTH)
-	end)
-end
-
----Slide the island in while the menu is closed and out while it is open.
----@param show boolean
-function CompLarper.setIsland(show)
-	local island = UI.island
-	if not island then
-		return
-	end
-
-	if show then
-		UI.islandOpen = false
-		island.Size = UDim2.fromOffset(300, 36)
-		island.Position = UDim2.new(0.5, 0, 0, -48)
-		island.Visible = true
-		UI.islandAt = 0
-		tween(island, { Position = UDim2.new(0.5, 0, 0, 12) }, SMOOTH)
-		return
-	end
-
-	tween(island, { Position = UDim2.new(0.5, 0, 0, -48) }, QUICK)
-	task.delay(0.15, function()
-		if UI.open and island.Parent then
-			island.Visible = false
-		end
-	end)
-end
-
----Keep the island's status text and quick toggles current.
-function CompLarper.updateIsland()
-	if not UI.island or UI.open then
-		return
-	end
-
-	local now = os.clock()
-	if now - (UI.islandAt or 0) < 0.5 then
-		return
-	end
-
-	UI.islandAt = now
-
-	local on = 0
-	for _, bind in ipairs(TOGGLE_BINDS) do
-		if Settings[bind.setting] then
-			on += 1
-		end
-	end
-
-	UI.islandStatus.Text = Settings.autoBlock and "ARMED" or "IDLE"
-	UI.islandDot.BackgroundColor3 = Settings.autoBlock and COLORS.good or COLORS.bad
-	UI.islandInfo.Text = string.format("%d ms · %d ON", getPing(), on)
-
-	for _, chip in ipairs(UI.islandChips) do
-		chip.paint()
-	end
-end
-
 ---Build the whole CompLarper window.
 function CompLarper.buildGui()
-	-- Prestige look: flat dark purple, sidebar tabs and a landscape window.
+	-- Flat black look: sidebar tabs and a landscape window.
 	Settings.uiTheme = "Prestige"
 	UI.flatBackdrop = true
 	setThemeColors(Settings.uiTheme)
@@ -6444,7 +6299,6 @@ function CompLarper.buildGui()
 	})
 	gui.Parent = (gethui and gethui()) or coreGuiService
 	holder = newInstance("Folder", { Name = "Holder" }, gui)
-	CompLarper.buildIsland()
 
 	local viewport = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize or Vector2.new(1280, 720)
 	local width = math.clamp(viewport.X - 24, 320, 860)
@@ -6468,20 +6322,7 @@ function CompLarper.buildGui()
 	UI.defaultSize = UDim2.fromOffset(width, height)
 	UI.open = true
 
-	-- Soft drop shadow from three stacked layers.
-	for layer = 1, 3 do
-		local pad = layer * 5
-		corner(newInstance("Frame", {
-			Position = UDim2.fromOffset(-pad, 6 - pad),
-			Size = UDim2.new(1, pad * 2, 1, pad * 2),
-			BackgroundColor3 = Color3.new(0, 0, 0),
-			BackgroundTransparency = 0.84 + layer * 0.03,
-			BorderSizePixel = 0,
-			ZIndex = -1,
-		}, window), 12 + pad)
-	end
-
-	-- Blossom backdrop: sky gradient, stars, sun, hills, trees and falling petals.
+	-- Flat black backdrop.
 	backdrop = newInstance("Frame", {
 		Name = "Backdrop",
 		Size = UDim2.fromScale(1, 1),
@@ -6498,12 +6339,11 @@ function CompLarper.buildGui()
 		BackgroundTransparency = 1,
 		ZIndex = 0,
 	}, backdrop)
-	CompLarper.buildScene(backdropFx)
 
-	-- A dark veil keeps the text readable over the bright sky.
+	-- A black veil under everything.
 	UI.bgTint = newInstance("Frame", {
 		Size = UDim2.fromScale(1, 1),
-		BackgroundColor3 = Color3.fromRGB(14, 10, 30),
+		BackgroundColor3 = Color3.fromRGB(0, 0, 0),
 		BackgroundTransparency = 1 - Settings.bgDim,
 		BorderSizePixel = 0,
 		ZIndex = 0,
@@ -6537,20 +6377,14 @@ function CompLarper.buildGui()
 		TextSize = 11,
 	}, titleBar)
 
-	-- Accent line that fades out at both ends.
-	local divider = newInstance("Frame", {
+	-- A plain hairline under the title.
+	newInstance("Frame", {
 		Position = UDim2.fromOffset(8, 38),
 		Size = UDim2.new(1, -16, 0, 1),
+		BackgroundColor3 = Color3.new(1, 1, 1),
+		BackgroundTransparency = 0.92,
 		BorderSizePixel = 0,
 	}, window)
-	themeBind(divider, "BackgroundColor3")
-	newInstance("UIGradient", {
-		Transparency = NumberSequence.new({
-			NumberSequenceKeypoint.new(0, 1),
-			NumberSequenceKeypoint.new(0.5, 0.35),
-			NumberSequenceKeypoint.new(1, 1),
-		}),
-	}, divider)
 
 	local closeButton = newInstance("TextButton", {
 		AnchorPoint = Vector2.new(1, 0.5),
@@ -6878,7 +6712,7 @@ function CompLarper.buildGui()
 	addSwitch(input, "Lag Compensation", "Send inputs early by ping, jitter and one frame", "lagComp")
 
 	local side = addSection(dashPage, "Side Dash")
-	addSwitch(side, "Auto M1", "M1 on a side dash", "catchEnabled")
+	addSwitch(side, "Auto M1", "M1 on a side dash, only works with Close Mode or Far Mode on", "catchEnabled")
 	addKeybind(side, "Toggle Key", "Backspace clears it", "keySideDashM1")
 	addSwitch(side, "Lock Target", "Turn at them for catch, punish and shove M1s, off leaves your aim alone", "catchFace")
 	addSwitch(side, "Face Before Catch", "Turn at them just before the M1 so it is already aimed", "catchPreFace")
@@ -6890,12 +6724,26 @@ function CompLarper.buildGui()
 	addSlider(side, "Recover Time", "Wait after the punish M1 before blocking again", "catchRecover", 0.1, 0.6, 0.01, "s")
 	addSlider(side, "Re-block Hold", "How long the block after a punish is held", "catchReblockTime", 0.2, 1, 0.05, "s")
 	addSlider(side, "Auto M1 Catch Rate", "100% catches every side dash on time, lower misses more", "catchRate", 0, 100, 5, "%")
-	addSwitch(side, "Predict And Block", "Block side dashes that will reach you", "dashPredict")
+	addSwitch(side, "Close Mode", "Auto M1 inside the close range after the close delay, replaces smart timing", "catchCloseMode")
+	addSlider(side, "Close Range", "Targets this close use the close delay", "catchCloseRange", 0, 40, 1, " studs")
+	addSlider(side, "Close Delay", "Wait after their dash starts, 0 is instant", "catchCloseMs", 0, 550, 10, " ms")
+	addSwitch(side, "Far Mode", "Auto M1 further out, past the close range, after the far delay", "catchFarMode")
+	addSlider(side, "Far Range", "Targets up to this far use the far delay", "catchFarRange", 0, 60, 1, " studs")
+	addSlider(side, "Far Delay", "Wait after their dash starts, 0 is instant", "catchFarMs", 0, 550, 10, " ms")
 	addSwitch(side, "Visualizer", "Rings and timing line", "catchVisual")
 
-	local boost = addSection(dashPage, "Side Dash Boost")
-	addSwitch(boost, "Boost", "Longer side dash", "sideBoost")
-	addKeybind(boost, "Toggle Key", "Backspace clears it", "keySideBoost")
+	local sideBlock = addSection(dashPage, "Side Dash Block")
+	addSwitch(sideBlock, "Side Dash Block", "Block side dashes that will reach you, separate from Auto M1", "dashPredict")
+	addKeybind(sideBlock, "Toggle Key", "Backspace clears it", "keySideDashBlock")
+	addSwitch(sideBlock, "Close Mode", "Block every side dash inside the close range after the close delay, replaces the predictor", "blockCloseMode")
+	addSlider(sideBlock, "Close Range", "Side dashes this close get blocked", "blockCloseRange", 0, 40, 1, " studs")
+	addSlider(sideBlock, "Close Delay", "Wait after their dash starts, 0 is instant", "blockCloseMs", 0, 550, 10, " ms")
+	addSlider(sideBlock, "Block Range", "Predictor only, how close a side dash must be to be watched", "predictRange", 10, 60, 1, " studs")
+	addSlider(sideBlock, "Block Reach", "Predictor only, block when they will get this close to you", "predictReach", 4, 25, 1, " studs")
+	addSlider(sideBlock, "Hold After", "Keep blocking this long after the dash ends", "predictTail", 0, 1, 0.05, "s")
+	addSwitch(sideBlock, "Path Predictor", "Walk the whole dash path and block a ping early", "dashPredictor")
+	addSwitch(sideBlock, "Anticipate", "Arm the predictor before their dash starts", "dashAnticipate")
+	addSlider(sideBlock, "Predict Lead", "Extra time added to the prediction", "predictLead", 0, 0.15, 0.01, "s")
 
 	local back = addSection(dashPage, "Backdash Cancel M1")
 	addSwitch(back, "Enabled", "Perfectly timed M1 when someone backdash cancels", "bdcCatch")
@@ -7580,7 +7428,6 @@ local STEPS = {
 	"updateWakeup",
 	"updateBackground",
 	"updateFx",
-	"updateIsland",
 	"updateBlockController",
 	"resyncBlock",
 	"updateCounterBait",
