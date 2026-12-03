@@ -191,6 +191,7 @@ local Settings = {
 	blockHold = 0.35,
 	blockLead = 0.1,
 	faceCheck = false,
+	blockFacing = true,
 	selfGrace = 0.1,
 	blockTail = 0.25,
 	blockPredict = true,
@@ -1484,6 +1485,157 @@ function CompLarper.enemySwinging(root)
 	return false
 end
 
+-- How squarely an enemy must face us before a swing counts as aimed at us.
+CompLarper.FACING_MIN = 0.3
+CompLarper.FACING_UNSURE = 0.5
+-- Enemy states that mean a move was knocked out or can no longer land.
+CompLarper.INTERRUPTS = {
+	[Enum.HumanoidStateType.Dead] = true,
+	[Enum.HumanoidStateType.Ragdoll] = true,
+	[Enum.HumanoidStateType.FallingDown] = true,
+	[Enum.HumanoidStateType.PlatformStanding] = true,
+}
+
+---Dot of an enemy's flat look direction with the direction to us; 1 is head on.
+---@param root BasePart
+---@param toUs Vector3
+---@return number
+function CompLarper.facingDot(root, toUs)
+	local flat = Vector3.new(toUs.X, 0, toUs.Z)
+	local look = Vector3.new(root.CFrame.LookVector.X, 0, root.CFrame.LookVector.Z)
+	if flat.Magnitude < 0.1 or look.Magnitude < 0.1 then
+		return 1
+	end
+
+	return look.Unit:Dot(flat.Unit)
+end
+
+---Check whether an enemy is aimed at us closely enough to be swinging at us.
+---@param root BasePart
+---@param toUs Vector3
+---@param distance number
+---@param unsure boolean? The move came from the broad catch-all, so ask for more.
+---@return boolean
+function CompLarper.facesUs(root, toUs, distance, unsure)
+	if not Settings.blockFacing or distance <= 4 then
+		return true
+	end
+
+	local needed = unsure and CompLarper.FACING_UNSURE or CompLarper.FACING_MIN
+	return CompLarper.facingDot(root, toUs) >= needed
+end
+
+---How fast an enemy closes on us along the flat line between us; negative is moving away.
+---@param enemyRoot BasePart
+---@param myRoot BasePart
+---@return number
+function CompLarper.closingSpeed(enemyRoot, myRoot)
+	local offset = myRoot.Position - enemyRoot.Position
+	if offset.Magnitude < 0.1 then
+		return 0
+	end
+
+	local relative = (enemyRoot.AssemblyLinearVelocity - myRoot.AssemblyLinearVelocity) * Vector3.new(1, 0, 1)
+	return relative:Dot(offset.Unit)
+end
+
+---Check whether the enemy behind a tracked move was knocked out of it.
+---@param entry table
+---@return boolean
+function CompLarper.isInterrupted(entry)
+	local humanoid = entry.humanoid
+	if not humanoid or not humanoid.Parent or humanoid.Health <= 0 then
+		return true
+	end
+
+	local character = humanoid.Parent
+	if character:FindFirstChild("Ragdoll") or character:FindFirstChild("Freeze") then
+		return true
+	end
+
+	return CompLarper.INTERRUPTS[humanoid:GetState()] == true
+end
+
+---Say why a detected move should not be blocked right now, or nil when it should.
+---@param entry table
+---@param elapsed number
+---@param hitTime number?
+---@return string?
+function CompLarper.blockVeto(entry, elapsed, hitTime)
+	if not entry.root.Parent then
+		return "enemy gone"
+	end
+
+	if CompLarper.isInterrupted(entry) then
+		return "interrupted"
+	end
+
+	local length = entry.length or 0
+	if length > 0 and elapsed > length + 0.05 then
+		return "already ended"
+	end
+
+	if hitTime and elapsed > hitTime + 0.35 then
+		return "already landed"
+	end
+
+	local character, myRoot, myHumanoid = getMe()
+	if not myRoot then
+		return "no character"
+	end
+
+	if myHumanoid and (myHumanoid.Health <= 0 or isRagdolled(character, myHumanoid)) then
+		return "we cannot act"
+	end
+
+	if entry.kind ~= "BARRAGE" and not CompLarper.canThreaten(entry.root, entry.kind, true, not entry.confirmed) then
+		return "not aimed at us"
+	end
+
+	if entry.kind == "ATTACK" and not entry.confirmed and CompLarper.closingSpeed(entry.root, myRoot) < -6 and (myRoot.Position - entry.root.Position).Magnitude > 6 then
+		return "moving away"
+	end
+
+	-- Their hit reaction can read as an attack when it plays before the health drop shows.
+	if entry.kind == "ATTACK" and not learned.m1[entry.id] and entry.humanoid and (enemyHurtAt[entry.humanoid] or 0) >= entry.startedAt - 0.3 and os.clock() - (CompLarper.lastM1At or 0) < 1.2 then
+		return "reaction to our hit"
+	end
+
+	return nil
+end
+
+---Check whether this move is the nearest live threat, so only it steers our aim.
+---@param entry table
+---@param myRoot BasePart
+---@return boolean
+function CompLarper.isPrimaryThreat(entry, myRoot)
+	local now = os.clock()
+	local best = (entry.root.Position - myRoot.Position).Magnitude
+	for _, other in pairs(moves) do
+		if other ~= entry and other.threat and other.root.Parent and other.phase ~= "cancelled" and now - other.startedAt <= (other.length or 0.6) + 0.2 then
+			if (other.root.Position - myRoot.Position).Magnitude < best - 0.5 then
+				return false
+			end
+		end
+	end
+
+	return true
+end
+
+---Drop every tracked move and block request, for a respawn or other reset.
+function CompLarper.resetThreats()
+	for _, entry in pairs(moves) do
+		if entry.holding then
+			entry.holding = false
+		end
+	end
+
+	table.clear(moves)
+	heldBlocks = 0
+	blockUntil = 0
+	blockHoldUntil = 0
+end
+
 function CompLarper.onDashEnded(entry, silent)
 	if entry.holding then
 		entry.holding = false
@@ -1968,7 +2120,11 @@ function CompLarper.updateDashes()
 
 		-- Predictor: walk the whole dash path. M1 if they will be in reach, block if they
 		-- will only get near enough to hit us, and send it a ping early.
-		if Settings.dashPredictor and Settings.dashPredict and sideDash and not entry.predicted and flatDistance <= Settings.predictRange then
+		-- Once our own catch M1 went out the dash is dealt with, so no block goes up after it,
+		-- and a dasher who is not turned toward us is not coming for us.
+		local aimedAtUs = not entry.fired and CompLarper.facesUs(entry.root, -flatOffset, flatDistance)
+
+		if Settings.dashPredictor and Settings.dashPredict and sideDash and not entry.predicted and aimedAtUs and flatDistance <= Settings.predictRange then
 			local canCatch = Settings.catchEnabled and entry.rolled and Bot.pathIntercept(flatOffset, relativeVelocity, remainingDash, reach + armBonus)
 			local threat = Bot.pathIntercept(flatOffset, relativeVelocity, remainingDash, Settings.predictReach)
 			if threat and not canCatch and threat <= math.max(lookahead, 0) + 0.15 + (entry.armed and 0.1 or 0) then
@@ -1987,7 +2143,7 @@ function CompLarper.updateDashes()
 		-- Side dash prediction for blocking: work out the closest they will come
 		-- along the dash, and have block up before they get there. Auto M1 catch
 		-- handles side dashes itself when it is on.
-		if not Settings.dashPredictor and Settings.dashPredict and (entry.kind == "RIGHT" or entry.kind == "LEFT") and not entry.predicted and not Settings.catchEnabled and flatDistance <= Settings.predictRange then
+		if not Settings.dashPredictor and Settings.dashPredict and (entry.kind == "RIGHT" or entry.kind == "LEFT") and not entry.predicted and not Settings.catchEnabled and aimedAtUs and flatDistance <= Settings.predictRange then
 			local path = relativeVelocity * remainingDash
 			local pathLength = path.Magnitude
 			local closestAlong = pathLength > 0.1 and math.clamp(-flatOffset:Dot(path) / (pathLength * pathLength), 0, 1) or 0
@@ -2356,15 +2512,18 @@ local function firePunish(entry, why)
 	-- Auto block holds F through the swing; an M1 with block down only blocks.
 	dropBlock()
 	CompLarper.stats.punishes += 1
+	local punishAt = os.clock()
 	clickM1(string.format("punish %s (%s)", entry.punish, why))
 	CompLarper.timeLog(string.format("punish M1 sent (%s)", why))
 
 	-- Back up with block once the punish swing ends, so a quick answer is blocked.
 	if Settings.punishReblock and Settings.autoBlock then
 		local enemyRoot = entry.root
+		local enemyHumanoid = entry.humanoid
 		task.delay(Settings.catchRecover, function()
 			local _, currentRoot = getMe()
-			if currentRoot and enemyRoot.Parent and (enemyRoot.Position - currentRoot.Position).Magnitude <= Settings.blockRange then
+			local landed = enemyHumanoid and (enemyHurtAt[enemyHumanoid] or 0) >= punishAt
+			if not landed and currentRoot and enemyRoot.Parent and (enemyRoot.Position - currentRoot.Position).Magnitude <= Settings.blockRange and CompLarper.canThreaten(enemyRoot, "ATTACK", true) then
 				requestBlock(Settings.catchReblockTime)
 			end
 		end)
@@ -2492,6 +2651,8 @@ function CompLarper.onThreatTrack(ctx)
 		reason = "just hurt"
 	elseif ctx.character:FindFirstChild("Ragdoll") then
 		reason = "ragdolled"
+	elseif CompLarper.INTERRUPTS[humanoid:GetState()] then
+		reason = "stunned"
 	elseif ctx.kind == "ATTACK" and now < ownReactUntil and not knownM1 then
 		reason = "reaction to our attack"
 	end
@@ -2503,7 +2664,14 @@ function CompLarper.onThreatTrack(ctx)
 	end
 
 	-- Enemies facing away are not swinging at us.
-	local facing = not Settings.faceCheck or ctx.distance < 8 or ctx.root.CFrame.LookVector:Dot(ctx.offset.Unit) >= -0.1
+	-- Moves the game marks as actions, or that we have learned, are confirmed attacks.
+	-- Anything else came from the broad catch-all and has to pass stricter checks.
+	local id = ctx.id
+	local confirmed = ctx.kind ~= "ATTACK" or (id and learned.m1[id] ~= nil) or ACTION_PRIORITIES[ctx.track.Priority] == true or (id and moveData[id] and moveData[id].hits >= 1) or false
+	local facing = CompLarper.facesUs(ctx.root, ctx.offset, ctx.distance, not confirmed)
+	if facing and Settings.faceCheck and ctx.distance >= 8 then
+		facing = ctx.root.CFrame.LookVector:Dot(ctx.offset.Unit) >= -0.1
+	end
 
 	-- Our own view cone: 360 blocks attackers from every direction.
 	local _, myRoot = getMe()
@@ -2516,13 +2684,21 @@ function CompLarper.onThreatTrack(ctx)
 		end
 	end
 
+	-- Something drifting away is not swinging at us unless the game says it is an attack.
+	if facing and not confirmed and myRoot and ctx.distance > 6 and CompLarper.closingSpeed(ctx.root, myRoot) < -6 then
+		facing = false
+	end
+
 	local entry = {
 		id = ctx.id or "0",
 		name = ctx.track.Name,
 		kind = ctx.kind,
 		root = ctx.root,
+		humanoid = humanoid,
+		confirmed = confirmed,
+		phase = "seen",
 		startedAt = now,
-		t0 = ctx.t0,
+		t0 = math.clamp(ctx.t0 or 0, 0, 1.5),
 		length = ctx.track.Length,
 		near = ctx.distance <= Settings.blockRange + 6,
 		threat = facing and (ctx.distance <= Settings.blockRange or (myRoot and CompLarper.reachDistance(ctx.root, myRoot) <= Settings.blockRange)) and (ctx.kind ~= "SHOVE" or Settings.blockShove),
@@ -2531,6 +2707,12 @@ function CompLarper.onThreatTrack(ctx)
 		rolled = CompLarper.roll(Settings.blockRate),
 		slop = CompLarper.slop(Settings.blockRate, 0.12),
 	}
+	-- The poll and the event can both report one play; handle it once.
+	local duplicate = moves[ctx.track]
+	if duplicate and duplicate.id == entry.id and duplicate.phase ~= "cancelled" and now - duplicate.startedAt < 0.08 then
+		return
+	end
+
 	-- A new swing from the same enemy means the window is gone.
 	for otherTrack, other in pairs(moves) do
 		if other.root == ctx.root and other.punish and not other.punishFired and otherTrack ~= ctx.track then
@@ -2589,8 +2771,9 @@ end
 ---@param root BasePart
 ---@param kind string
 ---@param strict boolean? Also require them to face us.
+---@param unsure boolean? The move is not a confirmed attack.
 ---@return boolean
-function CompLarper.canThreaten(root, kind, strict)
+function CompLarper.canThreaten(root, kind, strict, unsure)
 	local _, myRoot = getMe()
 	if not myRoot or not root.Parent then
 		return false
@@ -2599,6 +2782,11 @@ function CompLarper.canThreaten(root, kind, strict)
 	local offset = myRoot.Position - root.Position
 	local distance = offset.Magnitude
 	if distance > Settings.blockRange and CompLarper.reachDistance(root, myRoot) > Settings.blockRange then
+		return false
+	end
+
+	-- A move we are unsure about has to be close to count.
+	if unsure and distance > 14 and CompLarper.reachDistance(root, myRoot) > 14 then
 		return false
 	end
 
@@ -2618,7 +2806,7 @@ function CompLarper.canThreaten(root, kind, strict)
 			return false
 		end
 
-		if Settings.faceCheck and distance >= 8 and facing < -0.1 then
+		if (Settings.faceCheck and distance >= 8 and facing < -0.1) or (Settings.blockFacing and distance > 4 and facing < (unsure and CompLarper.FACING_UNSURE or CompLarper.FACING_MIN)) then
 			return false
 		end
 	end
@@ -2638,18 +2826,29 @@ end
 
 ---Block or evade due attacks and release finished holds.
 function CompLarper.updateThreats()
-	local _, _, myHumanoid = getMe()
+	local myCharacter, _, myHumanoid = getMe()
 	if myHumanoid then
 		CompLarper.bindHealth(myHumanoid)
 	end
 
-	-- Lead the reaction by our setting plus half the ping.
-	local lead = Settings.blockLead + CompLarper.effectivePing() / 2000 + CompLarper.tuneValue("blockBonus")
+	-- A respawn leaves old moves and block requests pointing at a character that is gone.
+	if myCharacter ~= Bot.threatCharacter then
+		Bot.threatCharacter = myCharacter
+		CompLarper.resetThreats()
+	end
+
+	-- Lead the reaction by our setting plus half the ping, kept inside sane bounds.
+	local lead = math.clamp(Settings.blockLead + CompLarper.effectivePing() / 2000 + CompLarper.tuneValue("blockBonus"), 0, 0.4)
+	local holders = 0
 
 	for track, entry in pairs(moves) do
 		local elapsed = os.clock() - entry.startedAt + entry.t0
+		local interrupted = entry.phase ~= "cancelled" and CompLarper.isInterrupted(entry)
 
-		if not entry.root.Parent or trackEnded(track, elapsed) then
+		if not entry.root.Parent or interrupted or trackEnded(track, elapsed) then
+			if entry.phase ~= "cancelled" then
+				entry.phase = (interrupted or not entry.root.Parent) and "cancelled" or "ended"
+			end
 			if entry.holding then
 				entry.holding = false
 				releaseBlock()
@@ -2684,7 +2883,7 @@ function CompLarper.updateThreats()
 
 			if entry.root.Parent and not entry.hitUs then
 				lastMoveEnd[entry.root] = os.clock()
-				if Settings.autoTune and Settings.autoBlock and entry.threat and entry.handled and entry.rolled then
+				if Settings.autoTune and Settings.autoBlock and entry.threat and entry.handled and entry.rolled and entry.phase ~= "cancelled" then
 					CompLarper.tuneBlock(false)
 				end
 			end
@@ -2701,6 +2900,7 @@ function CompLarper.updateThreats()
 		end
 
 		if entry.holding then
+			holders += 1
 			blockHoldUntil = os.clock() + 0.2
 			if elapsed > 4 then
 				entry.holding = false
@@ -2717,7 +2917,10 @@ function CompLarper.updateThreats()
 		if entry.threat and not entry.handled then
 			-- Learned hit timing is only trusted after a few hits, and never delays the block past 0.6s.
 			local data = moveData[entry.id]
-			local hitTime = Settings.adaptiveBlock and data and data.hits >= 3 and data.hit
+			local hitTime = nil
+			if Settings.adaptiveBlock and data and data.hits >= 3 and type(data.hit) == "number" and data.hit > 0.03 and data.hit < 2.5 then
+				hitTime = data.hit
+			end
 
 			-- Block After: Auto learns it, Ping waits your average ping, Fixed uses the slider.
 			local ready
@@ -2735,6 +2938,17 @@ function CompLarper.updateThreats()
 			if ready then
 				entry.handled = true
 
+				-- Check the move again right before reacting: it may have ended, been
+				-- interrupted, turned away, or only been their reaction to our hit.
+				local vetoed = CompLarper.blockVeto(entry, elapsed, hitTime)
+				if vetoed then
+					entry.phase = "cancelled"
+					log(string.format("%s block skipped (%s)", entry.kind, vetoed))
+					CompLarper.timeLog(string.format("block skipped: %s", vetoed))
+					continue
+				end
+				entry.phase = "confirmed"
+
 				-- Consec moves get dodged when evasive covers them.
 				local evaded = false
 				if Settings.autoEvasive and Settings.evasiveMode ~= "Ragdoll" and entry.kind == "BARRAGE" then
@@ -2749,7 +2963,7 @@ function CompLarper.updateThreats()
 					-- Face the attacker so the block covers the hit.
 					if Settings.blockFace and entry.root.Parent then
 						local _, myRoot = getMe()
-						if myRoot then
+						if myRoot and CompLarper.isPrimaryThreat(entry, myRoot) then
 							startLock(entry.root, true)
 							updateLock(myRoot, true)
 						end
@@ -2768,6 +2982,7 @@ function CompLarper.updateThreats()
 					local tail = Settings.blockTail + CompLarper.pingTail()
 					local expectedEnd = os.clock() + duration + tail
 					pressBlock(duration + tail)
+					entry.phase = "blocking"
 
 					-- Remember our own block end so a cancelled move can shorten it.
 					if blockUntil <= expectedEnd + 0.001 then
@@ -2788,6 +3003,11 @@ function CompLarper.updateThreats()
 				end
 			end
 		end
+	end
+
+	-- Nothing is holding block any more, so a leaked hold count must not keep it down.
+	if holders == 0 and heldBlocks > 0 then
+		heldBlocks = 0
 	end
 end
 ---Find the closest living enemy inside a stud range.
@@ -3021,7 +3241,8 @@ function CompLarper.classify(track, id)
 	-- Broad detection counts any one-shot move; walking and idling loop.
 	if Settings.broadDetect then
 		local priority = track.Priority
-		if not track.Looped and track.Length > 0.1 and priority ~= Enum.AnimationPriority.Core and priority ~= Enum.AnimationPriority.Idle then
+		local shortAction = ACTION_PRIORITIES[priority] and track.Length > 0.03
+		if not track.Looped and (track.Length > 0.1 or shortAction) and priority ~= Enum.AnimationPriority.Core and priority ~= Enum.AnimationPriority.Idle then
 			return "ATTACK"
 		end
 	elseif ACTION_PRIORITIES[track.Priority] then
@@ -3131,6 +3352,7 @@ function CompLarper.scanEnemies()
 
 	local now = os.clock()
 	local container = workspace:FindFirstChild("Live") or workspace
+	local pollRange = math.max(Settings.blockRange, Settings.catchRange or 0, Settings.predictRange or 0) + 30
 
 	for _, character in ipairs(container:GetChildren()) do
 		if character == myCharacter or not character:IsA("Model") then
@@ -3160,19 +3382,52 @@ function CompLarper.scanEnemies()
 		end
 		enemyHealth[humanoid] = humanoid.Health
 
-		if isBlocking(character) then
-			enemyBlockedAt[humanoid] = now
-		end
-
+		-- One listener per animator; it is dropped once the animator is gone.
 		if not watched[animator] then
 			watched[animator] = true
-			connect(animator.AnimationPlayed, function(track)
+			Bot.enemyConns = Bot.enemyConns or {}
+			Bot.enemyConns[animator] = connect(animator.AnimationPlayed, function(track)
 				onEnemyTrack(character, track, true)
 			end)
 		end
 
-		for _, track in ipairs(animator:GetPlayingAnimationTracks()) do
-			onEnemyTrack(character, track, false)
+		-- Only poll enemies near enough to matter, the event covers the rest.
+		local enemyRoot = character:FindFirstChild("HumanoidRootPart")
+		if enemyRoot and (enemyRoot.Position - myRoot.Position).Magnitude <= pollRange then
+			local playing = animator:GetPlayingAnimationTracks()
+			local blocking = character:GetAttribute("Blocking") or character:FindFirstChild("Blocking")
+			if not blocking then
+				for _, track in ipairs(playing) do
+					if track.WeightCurrent > 0.1 and track.Name:lower():find("block", 1, true) then
+						blocking = true
+						break
+					end
+				end
+			end
+
+			if blocking then
+				enemyBlockedAt[humanoid] = now
+			end
+
+			for _, track in ipairs(playing) do
+				onEnemyTrack(character, track, false)
+			end
+		end
+	end
+
+	-- Drop listeners for animators that went away with their character.
+	if now >= (Bot.nextPrune or 0) then
+		Bot.nextPrune = now + 1.5
+		for animator, connection in pairs(Bot.enemyConns or {}) do
+			if not animator:IsDescendantOf(game) then
+				connection:Disconnect()
+				Bot.enemyConns[animator] = nil
+				watched[animator] = nil
+				local position = table.find(connections, connection)
+				if position then
+					table.remove(connections, position)
+				end
+			end
 		end
 	end
 end
@@ -6515,6 +6770,7 @@ function CompLarper.buildGui()
 	addSwitch(block, "Auto Block", "Hold F when an attack starts", "autoBlock")
 	addKeybind(block, "Toggle Key", "Backspace clears it", "keyAutoBlock")
 	addSwitch(block, "Lock Target", "Turn at the attacker while blocking, off leaves your aim alone", "blockFace")
+	addSwitch(block, "Facing Check", "Only block enemies that are aimed at you", "blockFacing")
 	addSlider(block, "Auto Block Rate", "100% blocks everything on time, lower misses more", "blockRate", 0, 100, 5, "%")
 	addSwitch(block, "Predict Approach", "Count enemies dashing in as in range before they arrive", "blockPredict")
 	addSlider(block, "Approach Time", "How far ahead to look when predicting the approach", "blockApproach", 0.1, 0.5, 0.05, "s")
