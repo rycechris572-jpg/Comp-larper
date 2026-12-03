@@ -18,20 +18,20 @@ CompLarper.stats = { startedAt = os.clock(), blocks = 0, m1s = 0, punishes = 0, 
 local BLOCK_KEY = Enum.KeyCode.F
 local TOGGLE_KEY = Enum.KeyCode.RightShift
 local COLORS = {
-	bg = Color3.fromRGB(10, 6, 22),
-	side = Color3.fromRGB(14, 9, 30),
-	card = Color3.fromRGB(24, 14, 48),
-	frost = Color3.new(1, 1, 1),
+	bg = Color3.fromRGB(14, 10, 30),
+	side = Color3.fromRGB(22, 14, 42),
+	card = Color3.fromRGB(36, 22, 62),
+	frost = Color3.fromRGB(176, 158, 222),
 	accent = Color3.fromRGB(255, 150, 120),
 	accentDark = Color3.fromRGB(170, 70, 130),
-	text = Color3.fromRGB(242, 236, 255),
-	dim = Color3.fromRGB(150, 132, 190),
-	off = Color3.fromRGB(46, 32, 80),
+	text = Color3.fromRGB(235, 240, 248),
+	dim = Color3.fromRGB(190, 175, 215),
+	off = Color3.fromRGB(64, 48, 98),
 	good = Color3.fromRGB(110, 231, 160),
 	now = Color3.fromRGB(250, 224, 110),
 	bad = Color3.fromRGB(255, 105, 125),
 	warn = Color3.fromRGB(255, 180, 100),
-	ink = Color3.fromRGB(12, 6, 26),
+	ink = Color3.fromRGB(10, 12, 18),
 }
 local DASH_TYPES = {
 	["10480793962"] = "RIGHT",
@@ -62,6 +62,12 @@ local REACTION_STATES = {
 local ENEMY_IGNORE = { "DoingEmote", "CancelEmote", "CancelEmote2", "BeingLaunched", "Freeze" }
 -- Animation names of blocks and hit reactions; these are never attacks.
 local DEFENSIVE_WORDS = { "block", "guard", "stun", "react", "hurt", "flinch", "recoil", "ragdoll", "getup", "knock" }
+-- Animation names of emotes and movement; the broad detect never counts these as attacks.
+local NON_ATTACK_WORDS = { "emote", "dance", "taunt", "pose", "wave", "laugh", "cheer", "salute", "sit", "jump", "fall", "land", "climb", "swim", "walk", "run", "idle", "equip", "dash", "roll" }
+-- Which read wins when two tracks of one swing disagree.
+local KIND_RANK = { ATTACK = 1, SHOVE = 2, BARRAGE = 3, UPPERCUT = 3 }
+-- An unverified animation only counts inside this distance; known moves use the Block Range.
+local INFERRED_RANGE = 16
 local COUNTER_NAMES = { "Counter", "HunterCounter", "AtomicCounter" }
 -- Features that can be toggled with a rebindable key.
 local TOGGLE_BINDS = {
@@ -95,6 +101,9 @@ local coreGuiService = game:GetService("CoreGui")
 -- Bot.
 -- Only the fields the Combat and Dashes engine reads; Bot.* helpers live further down.
 local Bot = {
+	ourHit = setmetatable({}, { __mode = "k" }),
+	enemyConns = setmetatable({}, { __mode = "k" }),
+	scan = { list = {}, at = 0, next = setmetatable({}, { __mode = "k" }) },
 	swings = setmetatable({}, { __mode = "k" }),
 	backs = setmetatable({}, { __mode = "k" }),
 	dashMemory = setmetatable({}, { __mode = "k" }),
@@ -191,27 +200,26 @@ local Settings = {
 	blockHold = 0.35,
 	blockLead = 0.1,
 	faceCheck = false,
+	blockAim = true,
+	blockAimAngle = 40,
 	selfGrace = 0.1,
 	blockTail = 0.25,
 	blockPredict = true,
 	blockApproach = 0.25,
 	blockPingTail = true,
+	catchRetry = true,
 	catchPreFace = true,
 	catchSkipBlock = true,
 	autoTune = true,
-	fxCracks = true,
-	fxFlash = true,
-	fxCombo = true,
-	fxAfterimage = true,
-	fxDust = true,
-	fxSpeedLines = true,
-	fxDashPop = true,
-	fxBlock = true,
-	fxOutline = true,
-	fxWarnRing = true,
-	fxEmote = true,
-	fxEmoteStyle = "Random",
-	fxAmbient = "Off",
+	drawPattern = true,
+	keyDrawPattern = "None",
+	drawFit = true,
+	drawTurn = 60,
+	drawSteer = 50,
+	drawName = "",
+	drawOnUppercut = false,
+	drawDelay = 0,
+	drawAutoDelay = true,
 	autoEvasive = false,
 	uppercutMacro = false,
 	evasiveMode = "Ragdoll",
@@ -227,6 +235,7 @@ local Settings = {
 	catchEnabled = false,
 	catchVisual = true,
 	catchFace = true,
+	catchYield = true,
 	punishUppercut = false,
 	hitCounter = true,
 	dangerAlert = true,
@@ -237,7 +246,7 @@ local Settings = {
 	lowHealthSafe = false,
 	lowHealthPct = 30,
 	punishReblock = true,
-	strictBlock = true,
+	catchReblock = true,
 	catchRecover = 0.3,
 	catchReblockTime = 0.45,
 	catchPing = true,
@@ -255,9 +264,11 @@ local Settings = {
 	catchOffset = 0.05,
 	catchDelay = 0.2,
 	catchLock = 1.5,
-	catchZones = true,
+	catchCloseMode = false,
 	catchCloseRange = 15,
 	catchCloseDelay = 0,
+	catchFarMode = false,
+	catchFarRange = 30,
 	catchFarDelay = 0.3,
 	catchAccurate = true,
 	lagComp = true,
@@ -302,10 +313,10 @@ local Settings = {
 	dashPredictor = true,
 	dashAnticipate = true,
 	predictLead = 0.03,
-	uiTransparency = 0.1,
+	uiTransparency = 0.35,
 	animatedBg = true,
-	uiTheme = "Midnight",
-	bgDim = 0.15,
+	uiTheme = "Blossom",
+	bgDim = 0.3,
 	uiScale = 1,
 	toasts = true,
 	autoSave = true,
@@ -457,6 +468,46 @@ function CompLarper.reachDistance(enemyRoot, myRoot)
 	end
 
 	return distance - math.min(closing * Settings.blockApproach, 16)
+end
+
+---Whether we sit inside the cone their body points at. Close targets get a wider cone, since an
+---M1 at point blank still connects a little off axis.
+---@param root BasePart
+---@param myRoot BasePart
+---@return boolean
+function CompLarper.aimedAtUs(root, myRoot)
+	if not Settings.blockAim then
+		return true
+	end
+
+	local flat = Vector3.new(myRoot.Position.X - root.Position.X, 0, myRoot.Position.Z - root.Position.Z)
+	local distance = flat.Magnitude
+	local look = Vector3.new(root.CFrame.LookVector.X, 0, root.CFrame.LookVector.Z)
+	if distance < 1.5 or look.Magnitude < 0.1 then
+		return true
+	end
+
+	local limit = math.clamp(math.deg(math.atan2(3, distance)), Settings.blockAimAngle, 85)
+	local angle = math.deg(math.acos(math.clamp(look.Unit:Dot(flat.Unit), -1, 1)))
+	return angle <= limit
+end
+
+---Loose version for dashes: they only need to face our half of the world.
+---@param root BasePart
+---@param myRoot BasePart
+---@return boolean
+function CompLarper.facesUs(root, myRoot)
+	if not Settings.blockAim then
+		return true
+	end
+
+	local flat = Vector3.new(myRoot.Position.X - root.Position.X, 0, myRoot.Position.Z - root.Position.Z)
+	local look = Vector3.new(root.CFrame.LookVector.X, 0, root.CFrame.LookVector.Z)
+	if flat.Magnitude < 3 or look.Magnitude < 0.1 then
+		return true
+	end
+
+	return look.Unit:Dot(flat.Unit) >= 0
 end
 
 ---Extra block time that covers the half ping the server is ahead of the animation we see.
@@ -1177,14 +1228,7 @@ local function updateLock(myRoot, snap)
 
 	-- Aim where the target will be once our input reaches the server.
 	local lead = (Settings.catchPing and getLead() or 0) + 0.03
-	local velocity = lockState.root.AssemblyLinearVelocity
-	if lockState.velocity and os.clock() - (lockState.velocityAt or 0) < 0.15 then
-		-- The catch knows the dash speed and when the M1 lands, so aim at that point.
-		velocity = lockState.velocity
-		lead = lockState.lead or lead
-	end
-
-	local predicted = lockState.root.Position + velocity * lead
+	local predicted = lockState.root.Position + lockState.root.AssemblyLinearVelocity * lead
 	local direction = (predicted - myRoot.Position) * Vector3.new(1, 0, 1)
 	if direction.Magnitude < 0.1 then
 		return
@@ -1422,8 +1466,7 @@ function CompLarper.updateFront(entry, myRoot)
 	if not aimed and look.Magnitude > 0.1 and distance > 0.1 then
 		local along = look.Unit:Dot(offset)
 		local lateral = math.sqrt(math.max(distance * distance - along * along, 0))
-		-- Their facing replicates late at the start of a dash, so a wide cone toward us counts too.
-		aimed = along > 0 and (lateral <= Settings.frontLane or look.Unit:Dot(offset.Unit) >= 0.75)
+		aimed = along > 0 and lateral <= Settings.frontLane
 	end
 
 	if aimed then
@@ -1448,23 +1491,16 @@ function CompLarper.updateFront(entry, myRoot)
 		closing = (oldest.distance - distance) / (now - oldest.t)
 	end
 
-	-- Closing in at dash speed means it is coming at us, whatever their replicated facing says.
-	if not aimed and closing >= 35 then
-		aimed = true
-		entry.aimedAt = now
-	end
-
 	if aimed then
 		entry.peakSpeed = math.max(entry.peakSpeed or 0, closing)
 	end
 
 	-- Seconds until the dash is inside hit range; assume a fast dash until one is measured.
-	-- A bullet dash covers the lane in a blink: assume a fast one until a real speed is learned.
-	local speed = math.max(closing, dashSpeeds.FRONT or 0, 90)
+	local speed = math.max(closing, dashSpeeds.FRONT or 0, 40)
 	local eta = math.max(distance - Settings.predictReach, 0) / speed
 
 	if not entry.holding then
-		if entry.rolled and aimed and eta <= getLead() + Settings.frontLead + 0.1 - entry.slop and holdBlock() then
+		if entry.rolled and aimed and eta <= getLead() + Settings.frontLead - entry.slop and holdBlock() then
 			entry.holding = true
 
 			-- Face them so the block covers the hit.
@@ -1501,7 +1537,6 @@ function CompLarper.enemySwinging(root)
 end
 
 function CompLarper.onDashEnded(entry, silent)
-	local wasHolding = entry.holding
 	if entry.holding then
 		entry.holding = false
 
@@ -1510,11 +1545,6 @@ function CompLarper.onDashEnded(entry, silent)
 			requestBlock(Settings.frontTail)
 		end
 		releaseBlock()
-	end
-
-	-- They may hold the M1 back a beat after the dash: stay blocking while they stay on us.
-	if wasHolding and not silent and entry.kind == "FRONT" and entry.root.Parent and not Settings.frontM1 then
-		CompLarper.frontGuard = { root = entry.root, expires = os.clock() + Settings.frontTail + 0.6 }
 	end
 
 	if silent or entry.kind ~= "FRONT" or not Settings.frontM1 or not entry.rolled or not entry.root.Parent then
@@ -1557,25 +1587,32 @@ local function untrackDash(track, silent)
 	dashes[track] = nil
 end
 
----Seconds from now until a catch M1 lands: the round trip, the M1 startup and what Auto Tune learned.
----@return number
-function CompLarper.catchLookahead()
-	return (Settings.catchPing and getLead() or 0) + Settings.catchOffset + CompLarper.tuneValue("catchBonus") + (Settings.dashPredictor and Settings.predictLead or 0)
-end
-
----The flat direction a dash animation moves the enemy, from the way they face.
----@param root BasePart
----@param kind string
----@return Vector3?
-function CompLarper.dashDirection(root, kind)
-	local cframe = root.CFrame
-	local direction = (kind == "RIGHT" and cframe.RightVector) or (kind == "LEFT" and -cframe.RightVector) or (kind == "BACK" and -cframe.LookVector) or nil
-	local flat = direction and Vector3.new(direction.X, 0, direction.Z)
-	return flat and flat.Magnitude > 0.1 and flat.Unit or nil
-end
-
 ---Start tracking a dash in range.
 ---@param ctx table
+---Pick the catch mode for a side dash from how far they were when it started.
+---Close covers 0 to the close range, far covers up to the far range; each has its own delay.
+---@param entry table
+---@param distance number
+---@return number?, string?
+function CompLarper.catchZone(entry, distance)
+	if entry.kind == "BACK" then
+		return nil
+	end
+
+	-- Fixed at the first look, so the mode cannot flip while they dash in.
+	entry.zoneDistance = entry.zoneDistance or distance
+	local start = entry.zoneDistance
+	if Settings.catchCloseMode and start <= Settings.catchCloseRange then
+		return math.clamp(Settings.catchCloseDelay, 0, 0.55), "close"
+	end
+
+	if Settings.catchFarMode and start <= Settings.catchFarRange then
+		return math.clamp(Settings.catchFarDelay, 0, 0.5), "far"
+	end
+
+	return nil
+end
+
 local function onDashTrack(ctx)
 	local kind = ctx.kind
 	local enabled, range
@@ -1585,7 +1622,7 @@ local function onDashTrack(ctx)
 		enabled, range = Settings.autoBlock and Settings.frontBlock, Settings.frontRange
 	else
 		enabled = Settings.catchEnabled or Settings.catchVisual or Settings.catchFace or Settings.dashPredict
-		range = math.max(Settings.catchRange, Settings.dashPredict and Settings.predictRange or 0)
+		range = math.max(Settings.catchRange, Settings.dashPredict and Settings.predictRange or 0, Settings.catchCloseMode and Settings.catchCloseRange or 0, Settings.catchFarMode and Settings.catchFarRange or 0)
 	end
 
 	if not enabled or ctx.distance > range then
@@ -1668,18 +1705,6 @@ local function onDashTrack(ctx)
 		-- A cancel moves away from us, so judge where they will be when the M1 lands.
 		if kind == "BACK" then
 			flat += (dashSpeeds.BACK or Settings.catchSpeed) * math.clamp(getLead() + Settings.catchOffset, 0, 0.4)
-		end
-
-		-- A side dash is judged by where they will be when the M1 lands, not where they stand now.
-		if kind ~= "BACK" and myRoot then
-			local direction = CompLarper.dashDirection(ctx.root, kind)
-			local lookahead = CompLarper.catchLookahead()
-			local duration = ctx.track.Length > 0 and ctx.track.Length or 0.4
-			local travel = math.min(lookahead, math.max(duration - ctx.t0, 0))
-			local theirs = direction and direction * (dashSpeeds[kind] or Settings.catchSpeed) or Vector3.zero
-			local ours = myRoot.AssemblyLinearVelocity * Vector3.new(1, 0, 1)
-			local future = Vector3.new(-ctx.offset.X, 0, -ctx.offset.Z) + theirs * travel - ours * lookahead
-			flat = future.Magnitude + math.min(reach * 0.08, 1)
 		end
 
 		if autoM1 and myRoot and flat <= reach + (entry.armed and 2 or 0) and not (Settings.counterBait and isCountering(ctx.character)) and not (Settings.catchSkipBlock and kind ~= "BACK" and isBlocking(ctx.character)) then
@@ -1903,25 +1928,6 @@ function CompLarper.updateDashes()
 		return
 	end
 
-	-- After a front dash ends on us, keep block up while they stay close and facing us.
-	local guard = CompLarper.frontGuard
-	if guard then
-		local now = os.clock()
-		local keep = false
-		local ownM1 = math.max(CompLarper.lastM1At or 0, Bot.selfLastM1 or 0)
-		if guard.root.Parent and now < guard.expires and now - ownM1 > 0.3 then
-			local offset = (myRoot.Position - guard.root.Position) * Vector3.new(1, 0, 1)
-			local look = guard.root.CFrame.LookVector * Vector3.new(1, 0, 1)
-			keep = offset.Magnitude > 0.1 and offset.Magnitude <= Settings.blockRange + 2 and look.Magnitude > 0.1 and look.Unit:Dot(offset.Unit) >= 0.3
-		end
-
-		if keep then
-			requestBlock(0.15)
-		else
-			CompLarper.frontGuard = nil
-		end
-	end
-
 	-- Lead the M1 by half the ping so it lands on time.
 	local lead = Settings.catchPing and (getLead() / 2) or 0
 	Bot.anticipate(myRoot)
@@ -2025,7 +2031,7 @@ function CompLarper.updateDashes()
 
 		-- The animation we see is half a ping old and our M1 takes half a ping to
 		-- arrive, so look a full ping ahead, plus the M1's own startup (the offset).
-		local lookahead = CompLarper.catchLookahead()
+		local lookahead = (Settings.catchPing and getLead() or 0) + Settings.catchOffset + CompLarper.tuneValue("catchBonus") + (Settings.dashPredictor and Settings.predictLead or 0)
 		local relativeVelocity = (velocity - myRoot.AssemblyLinearVelocity) * Vector3.new(1, 0, 1)
 
 		-- A dash stops, so never predict movement past its end.
@@ -2036,19 +2042,12 @@ function CompLarper.updateDashes()
 		local remainingDash = math.max(duration - elapsed, 0)
 		local armBonus = entry.armed and 2 or 0
 
-		-- Aim the lock along the dash path; a replicated velocity can be stale in the middle of a dash.
-		if lockState and lockState.root == entry.root then
-			lockState.velocity = Vector3.new(velocity.X, 0, velocity.Z)
-			lockState.lead = math.min(lookahead, remainingDash)
-			lockState.velocityAt = now
-		end
-
 		-- Predictor: walk the whole dash path. M1 if they will be in reach, block if they
 		-- will only get near enough to hit us, and send it a ping early.
 		if Settings.dashPredictor and Settings.dashPredict and sideDash and not entry.predicted and flatDistance <= Settings.predictRange then
 			local canCatch = Settings.catchEnabled and entry.rolled and Bot.pathIntercept(flatOffset, relativeVelocity, remainingDash, reach + armBonus)
 			local threat = Bot.pathIntercept(flatOffset, relativeVelocity, remainingDash, Settings.predictReach)
-			if threat and not canCatch and threat <= math.max(lookahead, 0) + 0.15 + (entry.armed and 0.1 or 0) then
+			if threat and not canCatch and threat <= math.max(lookahead, 0) + 0.15 + (entry.armed and 0.1 or 0) and CompLarper.facesUs(entry.root, myRoot) then
 				entry.predicted = true
 
 				if Settings.blockFace then
@@ -2070,7 +2069,7 @@ function CompLarper.updateDashes()
 			local closestAlong = pathLength > 0.1 and math.clamp(-flatOffset:Dot(path) / (pathLength * pathLength), 0, 1) or 0
 			local closest = (flatOffset + path * closestAlong).Magnitude
 
-			if flatDistance <= Settings.predictReach or closest <= Settings.predictReach then
+			if (flatDistance <= Settings.predictReach or closest <= Settings.predictReach) and CompLarper.facesUs(entry.root, myRoot) then
 				entry.predicted = true
 
 				if Settings.blockFace then
@@ -2091,7 +2090,11 @@ function CompLarper.updateDashes()
 		end
 
 		local delay, remaining
-		if Settings.catchSmart then
+		local zoneDelay, zoneName = CompLarper.catchZone(entry, flatDistance)
+		if zoneDelay then
+			delay = zoneDelay
+			remaining = delay - elapsed
+		elseif Settings.catchSmart then
 			if not entry.baseDelay then
 				entry.baseDelay = math.clamp(eta < math.huge and eta + lookahead or 0.3, 0.15, 0.6)
 			end
@@ -2102,8 +2105,6 @@ function CompLarper.updateDashes()
 			delay = Settings.catchDelay
 			if entry.kind == "BACK" then
 				delay = Settings.bdcDelay
-			elseif Settings.catchZones then
-				delay = flatDistance <= Settings.catchCloseRange and Settings.catchCloseDelay or Settings.catchFarDelay
 			end
 
 			remaining = delay - elapsed
@@ -2123,26 +2124,19 @@ function CompLarper.updateDashes()
 		-- Smart timing fires as soon as they are, or will be when the M1 lands,
 		-- inside hit reach. A target already inside reach gets hit at once.
 		local autoM1 = ((entry.kind == "BACK" and Settings.bdcCatch) or (entry.kind ~= "BACK" and Settings.catchEnabled)) and entry.rolled and os.clock() >= entry.notBefore
-		local timeOk = Settings.catchSmart or remaining <= lead
-		-- The M1 lands a ping from now, so judge where they will be then, walked along the dash and
-		-- stopping when it ends. Firing because they are in reach right now lands behind a close dash.
-		local ourVelocity = myRoot.AssemblyLinearVelocity * Vector3.new(1, 0, 1)
-		local theirVelocity = Vector3.new(velocity.X, 0, velocity.Z)
-		local landing = math.max(lookahead, 0)
-		local fullReach = reach + armBonus
-		local margin = math.min(reach * 0.08, 1)
-		local landDistance = (flatOffset + theirVelocity * math.min(landing, remainingDash) - ourVelocity * landing).Magnitude
-		local laterDistance = (flatOffset + theirVelocity * math.min(landing + 0.06, remainingDash) - ourVelocity * (landing + 0.06)).Magnitude
-		-- Fire while the hit still lands inside, and at the last moment before they slip out.
-		local inReach = landDistance <= fullReach - margin or (landDistance <= fullReach and laterDistance > landDistance)
+		local timeOk = (Settings.catchSmart and not zoneDelay) or remaining <= lead
+		local interceptTime = Settings.dashPredictor and Bot.pathIntercept(flatOffset, relativeVelocity, remainingDash, reach + armBonus) or nil
+		local inReach = flatDistance <= reach or predictedDistance <= reach or (interceptTime ~= nil and interceptTime <= math.max(lookahead, 0))
 		-- Turn toward them a moment early so the M1 is already aimed when it goes out.
 		if autoM1 and Settings.catchFace and Settings.catchPreFace and not entry.fired and not entry.faced and remaining <= 0.25 then
 			entry.faced = true
 			startLock(entry.root, true)
 		end
 
+		-- A first M1 that whiffed gets one more try while they are still dashing in reach.
+		local retry = Settings.catchRetry and entry.fired and entry.shots == 1 and now - (entry.firedAt or now) >= 0.28 and remainingDash > 0.05
 		local guarded = Settings.catchSkipBlock and entry.kind ~= "BACK" and isBlocking(entry.root.Parent)
-		if autoM1 and not entry.fired and not entry.countering and not guarded and timeOk and inReach then
+		if autoM1 and (not entry.fired or retry) and not entry.countering and not guarded and timeOk and inReach then
 			entry.fired = true
 			entry.firedAt = now
 			entry.shots = (entry.shots or 0) + 1
@@ -2150,6 +2144,10 @@ function CompLarper.updateDashes()
 			if Settings.lowHealthSafe and CompLarper.lowHealth() then
 				entry.shots = nil
 				CompLarper.timeLog(string.format("%s M1 skipped: low health", entry.kind))
+			elseif Settings.catchYield and Settings.autoBlock and CompLarper.enemySwinging(entry.root) then
+				-- They are swinging at us: block instead of trading an M1 into it.
+				entry.shots = nil
+				CompLarper.timeLog(string.format("%s M1 skipped: enemy swinging, blocking", entry.kind))
 			else
 				if Settings.catchFace then
 					updateLock(myRoot, true)
@@ -2162,7 +2160,18 @@ function CompLarper.updateDashes()
 				task.delay(0.55, function()
 					CompLarper.noteCatch(catchTarget, catchAt)
 				end)
-				CompLarper.timeLog(string.format("%s M1 sent %.2fs into the dash, d=%.1f", entry.bdc and "BDC" or entry.kind, elapsed, flatDistance))
+				CompLarper.timeLog(string.format("%s M1 sent %.2fs into the dash, d=%.1f%s", entry.bdc and "BDC" or entry.kind, elapsed, flatDistance, zoneName and (" [" .. zoneName .. " mode]") or ""))
+
+				-- Once the swing ends, put block back up for the enemy coming back to M1.
+				if Settings.catchReblock and Settings.autoBlock then
+					local enemyRoot = entry.root
+					task.delay(Settings.catchRecover, function()
+						local _, currentRoot = getMe()
+						if currentRoot and enemyRoot.Parent and (enemyRoot.Position - currentRoot.Position).Magnitude <= Settings.blockRange then
+							requestBlock(Settings.catchReblockTime)
+						end
+					end)
+				end
 			end
 		end
 	end
@@ -2221,10 +2230,15 @@ local function onHealthChanged(health)
 		end
 	end
 
-	local bestEntry
+	-- Credit the hit to the swing that can actually reach us: closest attacker still mid move.
+	local _, hitRoot = getMe()
+	local bestEntry, bestDistance
 	for _, entry in pairs(moves) do
-		if entry.near and (not bestEntry or entry.startedAt > bestEntry.startedAt) then
-			bestEntry = entry
+		if entry.near and entry.state ~= "retired" and entry.root.Parent and hitRoot and CompLarper.moveElapsed(entry) <= (entry.length or 1) + 0.4 then
+			local distance = (hitRoot.Position - entry.root.Position).Magnitude
+			if not bestEntry or distance < bestDistance - 1 or (math.abs(distance - bestDistance) <= 1 and entry.startedAt > bestEntry.startedAt) then
+				bestEntry, bestDistance = entry, distance
+			end
 		end
 	end
 
@@ -2232,7 +2246,7 @@ local function onHealthChanged(health)
 		return
 	end
 
-	local elapsed = os.clock() - bestEntry.startedAt + bestEntry.t0
+	local elapsed = CompLarper.moveElapsed(bestEntry)
 	if elapsed < 0.03 then
 		return
 	end
@@ -2399,7 +2413,7 @@ local function firePunish(entry, why)
 	local now = os.clock()
 
 	-- A punish for a swing that ended a while ago would land on their next move instead.
-	if now - entry.startedAt + (entry.t0 or 0) > (entry.length or 0.6) + 0.4 then
+	if CompLarper.moveElapsed(entry) > (entry.length or 0.6) + 0.4 then
 		entry.punishFired = true
 		CompLarper.timeLog("punish skipped: too late")
 		return
@@ -2538,7 +2552,106 @@ local function armPunish(entry, kind)
 end
 
 ---Register an enemy attack animation and start any move-specific reaction.
----@param ctx table
+---Seconds into the animation for a tracked move. The anchor is re-set from the track when the
+---wall clock drifts from it, so slowed, delayed or restarted animations keep honest timing.
+---@param entry table
+---@return number
+function CompLarper.moveElapsed(entry)
+	return os.clock() - (entry.anchorAt or entry.startedAt) + (entry.anchorPos or entry.t0 or 0)
+end
+
+---Whether an animation id is one the script has verified as a real move.
+---@param id string?
+---@return boolean
+function Bot.knownMove(id)
+	if not id then
+		return false
+	end
+
+	if learned.m1[id] or learned.uppercut[id] or learned.barrage[id] or learned.shove[id] or UPPERCUT_IDS[id] or SEED_IDS.barrage[id] or SEED_IDS.shove[id] then
+		return true
+	end
+
+	local data = moveData[id]
+	return data ~= nil and data.hits >= 1
+end
+
+---Drop a move that is not coming any more (reaction, interruption, replaced) and let go of its block.
+---@param entry table
+---@param why string
+function CompLarper.retireMove(entry, why)
+	if entry.holding then
+		entry.holding = false
+		releaseBlock()
+	end
+
+	if entry.blockEnd and blockUntil == entry.blockEnd then
+		blockUntil = 0
+		blockHoldUntil = 0
+	end
+
+	entry.threat = false
+	entry.handled = true
+	entry.punish = nil
+	entry.state = "retired"
+	log(string.format("%s %s dropped: %s", tostring(entry.kind), tostring(entry.name), why))
+end
+
+---Forget every pending move and release the block, for respawns and long stuns.
+---@param why string
+function CompLarper.resetBlockState(why)
+	dropBlock()
+	heldBlocks = 0
+	table.clear(moves)
+	stopLock()
+	log("auto block state reset: " .. why)
+end
+
+---Check a move is still worth blocking right now: in range, pointed at us and not running away.
+---@param entry table
+---@return boolean
+function CompLarper.stillThreat(entry)
+	local _, myRoot = getMe()
+	local root = entry.root
+	if not (myRoot and root.Parent) then
+		return false
+	end
+
+	if not CompLarper.canThreaten(root, entry.kind) then
+		return false
+	end
+
+	-- A fast retreat means the swing falls short.
+	local offset = myRoot.Position - root.Position
+	local distance = offset.Magnitude
+	if distance > 8 then
+		local relative = (root.AssemblyLinearVelocity - myRoot.AssemblyLinearVelocity) * Vector3.new(1, 0, 1)
+		if relative:Dot(offset.Unit) < -12 then
+			return false
+		end
+	end
+
+	return true
+end
+
+---Whether this threat may steer our facing; the closest handled threat keeps it.
+---@param entry table
+---@param myRoot BasePart
+---@return boolean
+function CompLarper.mayLock(entry, myRoot)
+	local distance = (myRoot.Position - entry.root.Position).Magnitude
+	local now = os.clock()
+	for _, other in pairs(moves) do
+		if other ~= entry and other.root ~= entry.root and other.handled and other.threat and other.root.Parent and now - other.startedAt < 0.8 then
+			if (myRoot.Position - other.root.Position).Magnitude <= distance then
+				return false
+			end
+		end
+	end
+
+	return true
+end
+
 function CompLarper.onThreatTrack(ctx)
 	local humanoid = ctx.humanoid
 	local now = os.clock()
@@ -2579,9 +2692,8 @@ function CompLarper.onThreatTrack(ctx)
 		reason = "ragdolled"
 	elseif ctx.kind == "ATTACK" and now < ownReactUntil and not knownM1 then
 		reason = "reaction to our attack"
-	elseif Settings.strictBlock and ctx.kind == "ATTACK" and not knownM1 and not ACTION_PRIORITIES[ctx.track.Priority] then
-		-- Hit reactions, stuns and emotes are one-shot animations too; swings are action animations.
-		reason = "not an action swing"
+	elseif ctx.kind == "ATTACK" and now - (Bot.ourHit[humanoid] or 0) < 0.4 + CompLarper.effectivePing() / 1000 then
+		reason = "reaction to our hit"
 	end
 
 	if reason then
@@ -2593,19 +2705,12 @@ function CompLarper.onThreatTrack(ctx)
 	-- Enemies facing away are not swinging at us.
 	local facing = not Settings.faceCheck or ctx.distance < 8 or ctx.root.CFrame.LookVector:Dot(ctx.offset.Unit) >= -0.1
 
-	-- Strict: a swing only counts when the attacker is turned toward us, at any distance.
-	if Settings.strictBlock and ctx.kind ~= "SHOVE" then
-		local flatOffset = Vector3.new(ctx.offset.X, 0, ctx.offset.Z)
-		local flatLook = Vector3.new(ctx.root.CFrame.LookVector.X, 0, ctx.root.CFrame.LookVector.Z)
-		if flatOffset.Magnitude > 3 and flatLook.Magnitude > 0.1 then
-			facing = flatLook.Unit:Dot(flatOffset.Unit) >= 0.25
-		end
+	-- Their body has to point at us, otherwise the swing goes somewhere else.
+	local _, aimRoot = getMe()
+	if facing and aimRoot and not CompLarper.aimedAtUs(ctx.root, aimRoot) then
+		facing = false
+		log(string.format("%s %s not aimed at us", ctx.character.Name, ctx.kind))
 	end
-
-	-- Our swing just went out and this enemy is close: this animation may be their reaction to it.
-	-- It is checked once the damage had time to show, so a real attack is still blocked.
-	local ownSwing = math.max(CompLarper.lastM1At or 0, Bot.selfLastM1 or 0)
-	local suspect = Settings.strictBlock and ctx.kind == "ATTACK" and not knownM1 and now - ownSwing < 0.7 and ctx.distance <= 20
 
 	-- Our own view cone: 360 blocks attackers from every direction.
 	local _, myRoot = getMe()
@@ -2618,20 +2723,42 @@ function CompLarper.onThreatTrack(ctx)
 		end
 	end
 
+	-- Several tracks can belong to one swing, and a new swing retires an old one that never fired.
+	local rank = KIND_RANK[ctx.kind] or 1
+	for otherTrack, other in pairs(moves) do
+		if other.root == ctx.root and otherTrack ~= ctx.track and other.state ~= "retired" then
+			local age = now - other.startedAt
+			if age < 0.08 then
+				if (KIND_RANK[other.kind] or 1) >= rank then
+					log(string.format("%s %s merged into the %s already tracked", ctx.character.Name, ctx.kind, other.kind))
+					return
+				end
+
+				CompLarper.retireMove(other, "replaced by a stronger read")
+			elseif isMove and age >= 0.1 and not other.handled and not other.hitUs then
+				CompLarper.retireMove(other, "they started another move")
+			end
+		end
+	end
+
 	local entry = {
+		track = ctx.track,
+		confirmed = ctx.confirmed,
+		state = "detected",
+		anchorAt = now,
+		anchorPos = ctx.t0,
 		id = ctx.id or "0",
 		name = ctx.track.Name,
 		kind = ctx.kind,
 		root = ctx.root,
+		humanoid = humanoid,
 		startedAt = now,
 		t0 = ctx.t0,
 		length = ctx.track.Length,
 		near = ctx.distance <= Settings.blockRange + 6,
-		threat = facing and (ctx.distance <= Settings.blockRange or (myRoot and CompLarper.reachDistance(ctx.root, myRoot) <= Settings.blockRange)) and (ctx.kind ~= "SHOVE" or Settings.blockShove),
+		threat = facing and (ctx.confirmed or ctx.distance <= INFERRED_RANGE) and (ctx.distance <= Settings.blockRange or (myRoot and CompLarper.reachDistance(ctx.root, myRoot) <= Settings.blockRange)) and (ctx.kind ~= "SHOVE" or Settings.blockShove),
 		handled = false,
 		timingKey = ctx.timingKey,
-		humanoid = humanoid,
-		suspectUntil = suspect and (now + math.min(0.08 + CompLarper.effectivePing() / 2000, 0.25)) or nil,
 		rolled = CompLarper.roll(Settings.blockRate),
 		slop = CompLarper.slop(Settings.blockRate, 0.12),
 	}
@@ -2648,10 +2775,9 @@ function CompLarper.onThreatTrack(ctx)
 		previous.holding = false
 		releaseBlock()
 	end
+	entry.state = entry.threat and "confirmed" or "detected"
 	moves[ctx.track] = entry
 	labEvent("THREAT", { threat = entry.threat, distance = ctx.distance })
-
-	CompLarper.fxEvent("threat", ctx, entry)
 
 	-- Flash a warning for the moves that hurt most, even with auto block off.
 	if Settings.dangerAlert and entry.threat and (ctx.kind == "UPPERCUT" or ctx.kind == "BARRAGE") then
@@ -2727,6 +2853,10 @@ function CompLarper.canThreaten(root, kind, strict)
 		end
 	end
 
+	if not CompLarper.aimedAtUs(root, myRoot) then
+		return false
+	end
+
 	if Settings.blockFov < 359 then
 		local ourLook = Vector3.new(myRoot.CFrame.LookVector.X, 0, myRoot.CFrame.LookVector.Z)
 		if ourLook.Magnitude > 0.1 then
@@ -2742,16 +2872,40 @@ end
 
 ---Block or evade due attacks and release finished holds.
 function CompLarper.updateThreats()
-	local _, _, myHumanoid = getMe()
+	local myCharacter, _, myHumanoid = getMe()
 	if myHumanoid then
 		CompLarper.bindHealth(myHumanoid)
 	end
+
+	-- A new body or a death leaves no valid moves and must not leave block stuck down.
+	if myCharacter ~= Bot.lastCharacter then
+		if Bot.lastCharacter ~= nil then
+			CompLarper.resetBlockState("new character")
+		end
+		Bot.lastCharacter = myCharacter
+		Bot.deadReset = nil
+	elseif myCharacter and myHumanoid and myHumanoid.Health <= 0 and Bot.deadReset ~= myCharacter then
+		Bot.deadReset = myCharacter
+		CompLarper.resetBlockState("we died")
+	end
+
+	-- Ragdolled or launched: a block press does nothing, so hold the decision until we recover.
+	local canAct = not (myCharacter and (myCharacter:FindFirstChild("Ragdoll") or myCharacter:FindFirstChild("BeingLaunched")))
 
 	-- Lead the reaction by our setting plus half the ping.
 	local lead = Settings.blockLead + CompLarper.effectivePing() / 2000 + CompLarper.tuneValue("blockBonus")
 
 	for track, entry in pairs(moves) do
-		local elapsed = os.clock() - entry.startedAt + entry.t0
+		local elapsed = CompLarper.moveElapsed(entry)
+
+		-- Re-anchor to the track when delayed playback or a speed change made the clocks disagree.
+		local position = track.TimePosition
+		if track.IsPlaying and position > 0 and position <= track.Length + 0.2 and math.abs(position - elapsed) > 0.15 and os.clock() - (entry.anchoredAt or 0) > 0.1 then
+			entry.anchorAt = os.clock()
+			entry.anchorPos = position
+			entry.anchoredAt = os.clock()
+			elapsed = position
+		end
 
 		if not entry.root.Parent or trackEnded(track, elapsed) then
 			if entry.holding then
@@ -2792,8 +2946,29 @@ function CompLarper.updateThreats()
 					CompLarper.tuneBlock(false)
 				end
 			end
+			if entry.state ~= "retired" then
+				entry.state = (track.IsPlaying == false and elapsed < (entry.length or 0) - 0.12) and "interrupted" or "done"
+			end
 			moves[track] = nil
 			continue
+		end
+
+		-- Their "attack" was really the reaction to our M1 landing.
+		if entry.kind == "ATTACK" and entry.humanoid and not entry.hitUs and entry.state ~= "retired" then
+			local hitAt = Bot.ourHit[entry.humanoid]
+			if hitAt and math.abs(hitAt - entry.startedAt) <= 0.25 + CompLarper.effectivePing() / 2000 then
+				CompLarper.retireMove(entry, "their reaction to our hit")
+			end
+		end
+
+		-- Hit, ragdolled or launched mid-swing: the move is cancelled, so stop waiting on it.
+		if entry.state ~= "retired" and not entry.hitUs and entry.humanoid then
+			local enemyCharacter = entry.root.Parent
+			local stunned = enemyCharacter and (enemyCharacter:FindFirstChild("Ragdoll") or enemyCharacter:FindFirstChild("BeingLaunched") or enemyCharacter:FindFirstChild("Freeze"))
+			if stunned or (not entry.handled and (enemyHurtAt[entry.humanoid] or 0) > entry.startedAt + 0.06) then
+				CompLarper.retireMove(entry, "interrupted mid swing")
+				entry.state = "interrupted"
+			end
 		end
 
 		-- Send the punish early enough that it arrives as the swing ends.
@@ -2812,25 +2987,11 @@ function CompLarper.updateThreats()
 			end
 		end
 
-		-- A swing seen right after our own: block only once it is clear they were not just hit by us.
-		if entry.suspectUntil then
-			if os.clock() < entry.suspectUntil then
-				continue
-			end
-
-			entry.suspectUntil = nil
-			local hurtAt = entry.humanoid and enemyHurtAt[entry.humanoid] or 0
-			local blockedAt = entry.humanoid and enemyBlockedAt[entry.humanoid] or 0
-			if hurtAt >= entry.startedAt - 0.25 or blockedAt >= entry.startedAt - 0.25 then
-				entry.threat = false
-				entry.handled = true
-				log(string.format("%s ignored (reaction to our hit)", entry.name))
-			end
-		end
-
 		-- A move that started out of range can still come for us: check again early on.
-		if not entry.threat and not entry.handled and elapsed < 0.7 and CompLarper.canThreaten(entry.root, entry.kind, true) then
+		local _, myRootNow = getMe()
+		if not entry.threat and not entry.handled and entry.state ~= "retired" and elapsed < 0.7 and CompLarper.canThreaten(entry.root, entry.kind, true) and (entry.confirmed or (myRootNow and (myRootNow.Position - entry.root.Position).Magnitude <= INFERRED_RANGE)) then
 			entry.threat = true
+			entry.state = "confirmed"
 			log(string.format("%s: late threat, now in range", entry.kind))
 		end
 
@@ -2843,17 +3004,23 @@ function CompLarper.updateThreats()
 			local ready
 			local sinceSeen = os.clock() - entry.startedAt
 			if Settings.blockAfterMode == "Ping" then
-				ready = sinceSeen >= (pingAverage or getPing()) / 1000 + entry.slop
+				ready = sinceSeen >= math.clamp((pingAverage or getPing()) / 1000, 0, 0.5) + entry.slop
 			elseif Settings.blockAfterMode == "Fixed" then
-				ready = sinceSeen >= Settings.blockAfter + entry.slop
+				ready = sinceSeen >= math.clamp(Settings.blockAfter, 0, 0.6) + entry.slop
 			elseif hitTime then
-				ready = elapsed >= math.min(hitTime - lead, 0.6) + entry.slop
+				ready = elapsed >= math.clamp(hitTime - lead, 0, 0.6) + entry.slop
 			else
 				ready = sinceSeen >= entry.slop
 			end
 
+			-- Validate right before the press: range, facing and direction of travel can all have changed.
+			if ready and not (canAct and CompLarper.stillThreat(entry)) then
+				ready = false
+			end
+
 			if ready then
 				entry.handled = true
+				entry.state = "active"
 
 				-- Consec moves get dodged when evasive covers them.
 				local evaded = false
@@ -2869,7 +3036,7 @@ function CompLarper.updateThreats()
 					-- Face the attacker so the block covers the hit.
 					if Settings.blockFace and entry.root.Parent then
 						local _, myRoot = getMe()
-						if myRoot then
+						if myRoot and CompLarper.mayLock(entry, myRoot) then
 							startLock(entry.root, true)
 							updateLock(myRoot, true)
 						end
@@ -2885,6 +3052,7 @@ function CompLarper.updateThreats()
 						duration = math.clamp((entry.length or 0.5) - elapsed + 0.1, Settings.blockHold, 1.4)
 					end
 
+					duration = math.clamp(duration, 0.1, 1.6)
 					local tail = Settings.blockTail + CompLarper.pingTail()
 					local expectedEnd = os.clock() + duration + tail
 					pressBlock(duration + tail)
@@ -3040,6 +3208,11 @@ local function onOwnTrack(track, fromEvent)
 		return
 	end
 
+	-- Our own uppercut: follow it with Q and the pattern.
+	if id and (UPPERCUT_IDS[id] or learned.uppercut[id]) and not learned.m1[id] and track.Length > M1_MAX_LENGTH then
+		CompLarper.tech("my uppercut", track)
+	end
+
 	-- Our own M1 swings teach the M1 ids, so the same swing from an enemy is always blocked.
 	if fromEvent and id and not ownDash and os.clock() - (CompLarper.lastM1At or 0) < 0.35 and track.Length <= M1_MAX_LENGTH and not learned.m1[id] and not UPPERCUT_IDS[id] and not learned.uppercut[id] and not learned.barrage[id] and not learned.shove[id] then
 		learned.m1[id] = true
@@ -3141,7 +3314,13 @@ function CompLarper.classify(track, id)
 	-- Broad detection counts any one-shot move; walking and idling loop.
 	if Settings.broadDetect then
 		local priority = track.Priority
-		if not track.Looped and track.Length > 0.1 and priority ~= Enum.AnimationPriority.Core and priority ~= Enum.AnimationPriority.Idle then
+		if not track.Looped and track.Length > 0.1 and priority ~= Enum.AnimationPriority.Core and priority ~= Enum.AnimationPriority.Idle and priority ~= Enum.AnimationPriority.Movement then
+			for _, word in ipairs(NON_ATTACK_WORDS) do
+				if name:find("%f[%a]" .. word) then
+					return nil
+				end
+			end
+
 			return "ATTACK"
 		end
 	elseif ACTION_PRIORITIES[track.Priority] then
@@ -3212,6 +3391,8 @@ local function onEnemyTrack(character, track, fromEvent)
 		offset = offset,
 		distance = distance,
 		t0 = track.TimePosition,
+		-- Known ids and named moves are confirmed; an unknown one-shot is only inferred.
+		confirmed = kind ~= "ATTACK" or Bot.knownMove(id),
 	}
 	ctx.timingKey = CompLarper.noteTiming(ctx)
 
@@ -3252,8 +3433,20 @@ function CompLarper.scanEnemies()
 	local now = os.clock()
 	local container = workspace:FindFirstChild("Live") or workspace
 
-	for _, character in ipairs(container:GetChildren()) do
-		if character == myCharacter or not character:IsA("Model") then
+	-- Characters rarely come and go, so the list is rebuilt a few times a second, not every frame.
+	local scan = Bot.scan
+	if now - scan.at > 0.25 then
+		scan.at = now
+		table.clear(scan.list)
+		for _, child in ipairs(container:GetChildren()) do
+			if child:IsA("Model") then
+				table.insert(scan.list, child)
+			end
+		end
+	end
+
+	for _, character in ipairs(scan.list) do
+		if character == myCharacter or not character.Parent then
 			continue
 		end
 
@@ -3267,7 +3460,12 @@ function CompLarper.scanEnemies()
 		local previousHealth = enemyHealth[humanoid]
 		if previousHealth and humanoid.Health < previousHealth - 0.01 then
 			enemyHurtAt[humanoid] = now
-			CompLarper.fxEvent("hurt", humanoid, character)
+			-- Remember hits that came from our own M1, so their reaction is never read as an attack.
+			local _, ourRoot = getMe()
+			local hurtRoot = character:FindFirstChild("HumanoidRootPart")
+			if ourRoot and hurtRoot and now - (CompLarper.lastM1At or 0) < 0.8 and (hurtRoot.Position - ourRoot.Position).Magnitude <= 20 then
+				Bot.ourHit[humanoid] = now
+			end
 
 			-- Count our own hits: they got hurt just after our M1, close to us.
 			local _, myRoot = getMe()
@@ -3280,19 +3478,27 @@ function CompLarper.scanEnemies()
 		end
 		enemyHealth[humanoid] = humanoid.Health
 
-		if isBlocking(character) then
-			enemyBlockedAt[humanoid] = now
-		end
-
+		-- One listener per animator, kept in its own table so it can be dropped with the animator.
 		if not watched[animator] then
 			watched[animator] = true
-			connect(animator.AnimationPlayed, function(track)
+			Bot.enemyConns[animator] = animator.AnimationPlayed:Connect(function(track)
 				onEnemyTrack(character, track, true)
 			end)
 		end
 
-		for _, track in ipairs(animator:GetPlayingAnimationTracks()) do
-			onEnemyTrack(character, track, false)
+		-- Polling is the safety net for missed events: every frame up close, slower the further away.
+		if now >= (scan.next[character] or 0) then
+			local enemyRoot = character:FindFirstChild("HumanoidRootPart")
+			local distance = enemyRoot and (enemyRoot.Position - myRoot.Position).Magnitude or math.huge
+			scan.next[character] = now + (distance <= Settings.blockRange + 14 and 0 or (distance <= 90 and 0.1 or 0.4))
+
+			if isBlocking(character) then
+				enemyBlockedAt[humanoid] = now
+			end
+
+			for _, track in ipairs(animator:GetPlayingAnimationTracks()) do
+				onEnemyTrack(character, track, false)
+			end
 		end
 	end
 end
@@ -3352,7 +3558,6 @@ end
 ---@param kind string
 ---@param track AnimationTrack
 function Bot.onOwnDash(kind, track)
-	CompLarper.fxEvent("dash")
 	if Settings.sideBoost and (kind == "LEFT" or kind == "RIGHT") then
 		Bot.boostDash(kind, track)
 	end
@@ -3666,6 +3871,11 @@ function Bot.onKey(input, processed)
 		return
 	end
 
+	if Settings.keyDrawPattern ~= "None" and Settings.keyDrawPattern ~= "Unknown" and code.Name == Settings.keyDrawPattern then
+		CompLarper.startPattern()
+		return
+	end
+
 	for _, bind in ipairs(TOGGLE_BINDS) do
 		local bound = Settings[bind.key]
 		if bound ~= "None" and bound ~= "Unknown" and bound == code.Name then
@@ -3721,7 +3931,6 @@ local lastTransparency = nil
 -- Everything the premium layer adds lives in one table to stay under the local limit.
 local UI = {
 	themes = {
-		{ name = "Midnight", accent = Color3.fromRGB(168, 85, 247), dark = Color3.fromRGB(91, 33, 182) },
 		{ name = "Blossom", accent = Color3.fromRGB(255, 158, 190), dark = Color3.fromRGB(190, 90, 140) },
 		{ name = "Sunset", accent = Color3.fromRGB(255, 150, 120), dark = Color3.fromRGB(170, 70, 130) },
 		{ name = "Teal", accent = Color3.fromRGB(94, 234, 212), dark = Color3.fromRGB(45, 140, 128) },
@@ -3730,38 +3939,8 @@ local UI = {
 		{ name = "Amber", accent = Color3.fromRGB(251, 191, 36), dark = Color3.fromRGB(150, 110, 20) },
 		{ name = "Azure", accent = Color3.fromRGB(96, 165, 250), dark = Color3.fromRGB(52, 100, 170) },
 	},
-	themeNames = { "Midnight", "Blossom", "Sunset", "Teal", "Violet", "Rose", "Amber", "Azure" },
-	theme = "Midnight",
-	columns = 1,
-	pageColumns = setmetatable({}, { __mode = "k" }),
-	pageMeta = {
-		Combat = { code = "CB", title = "Combat Macros", sub = "Configure your block, catch and punish automation" },
-		Dashes = { code = "DS", title = "Dash Macros", sub = "Side dashes, M1 input and backdash cancel" },
-		Timing = { code = "TM", title = "Timing", sub = "Tune when block and dashes fire" },
-		VFX = { code = "VX", title = "Visual Effects", sub = "Hit effects, emotes and screen polish" },
-		Whitelist = { code = "WL", title = "Whitelist", sub = "Players the script should leave alone" },
-		FFlags = { code = "FF", title = "Fast Flags", sub = "Edit client flags" },
-	},
-	sectionMeta = {
-		["Auto Block"] = { "AB", "Holds F the moment an attack starts", "autoBlock" },
-		["Front Dash Block"] = { "FB", "Blocks dashes aimed at you", "frontBlock" },
-		["Consec Block"] = { "CB", "Holds block through consecutive punches", "consecBlock" },
-		["Punish"] = { "PM", "A timed M1 after a block or a consec", "punishBlock" },
-		["Auto Evasive"] = { "AE", "Dashes out of a ragdoll", "autoEvasive" },
-		["Shove Auto M1"] = { "SM", "M1 when a shove lands" },
-		["Survival"] = { "SV", "Wakeup block, low health and escape dash" },
-		["M1 Input"] = { "M1", "How the script sends an M1" },
-		["Side Dash"] = { "SD", "Auto M1 when someone side dashes", "catchEnabled" },
-		["Side Dash Boost"] = { "SB", "Stretches your own side dashes", "sideBoost" },
-		["Backdash Cancel M1"] = { "BC", "M1 when someone cancels with a backdash", "bdcCatch" },
-		["Counters"] = { "CT", "Counter reads and bait" },
-		["Block Timing"] = { "BT", "How early block goes up" },
-		["Dash Timing"] = { "DT", "How dash reads are timed" },
-		["Extra VFX"] = { "XV", "Cracks, flashes and combo numbers" },
-		["Emote VFX"] = { "EV", "Effects while you emote" },
-		["Friends"] = { "FR", "Skip your friends" },
-		["Players"] = { "PL", "Pick who to skip" },
-	},
+	themeNames = { "Blossom", "Sunset", "Teal", "Violet", "Rose", "Amber", "Azure" },
+	theme = "Blossom",
 	themed = {},
 	sections = {},
 	sectionOf = setmetatable({}, { __mode = "k" }),
@@ -4049,34 +4228,16 @@ local function selectTab(name, instant)
 	for buttonName, button in pairs(tabButtons) do
 		local selected = buttonName == name
 		tween(button, {
-			BackgroundTransparency = selected and 0.82 or 1,
+			BackgroundTransparency = selected and 0.05 or 1,
 			BackgroundColor3 = COLORS.accent,
+			TextColor3 = selected and COLORS.ink or COLORS.dim,
 		}, QUICK)
-
-		local label, icon = button:FindFirstChild("Label"), button:FindFirstChild("Icon")
-		if label then
-			tween(label, { TextColor3 = selected and COLORS.text or COLORS.dim }, QUICK)
-		end
-
-		if icon then
-			tween(icon, {
-				BackgroundTransparency = selected and 0.55 or 0.88,
-				TextColor3 = selected and COLORS.accent or COLORS.dim,
-			}, QUICK)
-		end
 
 		local bar = button:FindFirstChild("Bar")
 		if bar then
 			bar.BackgroundColor3 = COLORS.accent
-			tween(bar, { Size = UDim2.fromOffset(3, selected and 18 or 0) }, QUICK)
+			tween(bar, { Size = UDim2.fromOffset(3, selected and 16 or 0) }, QUICK)
 		end
-	end
-
-	-- Big page heading with a one line description.
-	local meta = UI.pageMeta[name]
-	if UI.pageTitle then
-		UI.pageTitle.Text = meta and meta.title or name
-		UI.pageSub.Text = meta and meta.sub or ""
 	end
 end
 
@@ -4198,49 +4359,23 @@ local function addPage(name, order, content, sidebar)
 	table.insert(UI.tabOrder, order == 0 and 1 or #UI.tabOrder + 1, name)
 
 	local button = newInstance("TextButton", {
-		Size = UDim2.new(1, 0, 0, 38),
+		Size = UDim2.fromOffset(0, 28),
+		AutomaticSize = Enum.AutomaticSize.X,
 		BackgroundColor3 = COLORS.accent,
-		BackgroundTransparency = 1,
-		Text = "",
-		AutoButtonColor = false,
-		LayoutOrder = order,
-	}, sidebar)
-	corner(button, 10)
-
-	-- Two letter badge, name and a lit bar on the active tab.
-	local meta = UI.pageMeta[name]
-	corner(newInstance("TextLabel", {
-		Name = "Icon",
-		Position = UDim2.fromOffset(8, 7),
-		Size = UDim2.fromOffset(24, 24),
-		BackgroundColor3 = COLORS.accent,
-		BackgroundTransparency = 0.88,
-		Text = meta and meta.code or name:sub(1, 2):upper(),
-		TextColor3 = COLORS.dim,
-		Font = Enum.Font.GothamBold,
-		TextSize = 10,
-	}, button), 7)
-	newInstance("TextLabel", {
-		Name = "Label",
-		Position = UDim2.fromOffset(40, 0),
-		Size = UDim2.new(1, -62, 1, 0),
 		BackgroundTransparency = 1,
 		Text = name,
 		TextColor3 = COLORS.dim,
-		TextXAlignment = Enum.TextXAlignment.Left,
 		Font = Enum.Font.GothamBold,
 		TextSize = 13,
-	}, button)
-	corner(themeBind(newInstance("Frame", {
-		Name = "Bar",
-		AnchorPoint = Vector2.new(0, 0.5),
-		Position = UDim2.new(0, -3, 0.5, 0),
-		Size = UDim2.fromOffset(3, 0),
-		BorderSizePixel = 0,
-	}, button), "BackgroundColor3"), 2)
+		AutoButtonColor = false,
+		LayoutOrder = order,
+	}, sidebar)
+	corner(button, 14)
+	newInstance("UIPadding", { PaddingLeft = UDim.new(0, 14), PaddingRight = UDim.new(0, 14) }, button)
+	outline(button, 0.7)
 	UI.badges[name] = newInstance("TextLabel", {
-		AnchorPoint = Vector2.new(1, 0.5),
-		Position = UDim2.new(1, -6, 0.5, 0),
+		AnchorPoint = Vector2.new(1, 0),
+		Position = UDim2.new(1, 8, 0, -2),
 		Size = UDim2.fromOffset(22, 14),
 		BackgroundTransparency = 1,
 		Text = "",
@@ -4295,113 +4430,44 @@ end
 ---@param title string
 ---@return Frame
 local function addSection(page, title)
-	-- Wide windows lay cards out in two columns, filled left then right.
-	local parent = page
-	local pageName = UI.pageNames[page]
-	if UI.columns == 2 and pageName ~= "FFlags" and pageName ~= "Whitelist" then
-		local columns = UI.pageColumns[page]
-		if not columns then
-			local holder = newInstance("Frame", {
-				Size = UDim2.new(1, 0, 0, 0),
-				AutomaticSize = Enum.AutomaticSize.Y,
-				BackgroundTransparency = 1,
-				LayoutOrder = nextOrder(page),
-			}, page)
-			newInstance("UIListLayout", {
-				FillDirection = Enum.FillDirection.Horizontal,
-				Padding = UDim.new(0, 10),
-				SortOrder = Enum.SortOrder.LayoutOrder,
-			}, holder)
-
-			columns = { count = 0 }
-			for index = 1, 2 do
-				local column = newInstance("Frame", {
-					Size = UDim2.new(0.5, -5, 0, 0),
-					AutomaticSize = Enum.AutomaticSize.Y,
-					BackgroundTransparency = 1,
-					LayoutOrder = index,
-				}, holder)
-				newInstance("UIListLayout", { Padding = UDim.new(0, 10), SortOrder = Enum.SortOrder.LayoutOrder }, column)
-				columns[index] = column
-			end
-
-			UI.pageColumns[page] = columns
-		end
-
-		columns.count += 1
-		parent = columns[(columns.count - 1) % 2 + 1]
-	end
-
 	local card = newInstance("Frame", {
 		Size = UDim2.new(1, 0, 0, 0),
 		AutomaticSize = Enum.AutomaticSize.Y,
 		BackgroundColor3 = COLORS.frost,
-		BackgroundTransparency = 0.25,
+		BackgroundTransparency = 0.5,
 		BorderSizePixel = 0,
-		LayoutOrder = nextOrder(parent),
-	}, parent)
-	corner(card, 14)
+		LayoutOrder = nextOrder(page),
+	}, page)
+	corner(card, 12)
 	CompLarper.frost(card)
 	table.insert(glass, card)
 	newInstance("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder }, card)
 
-	local meta = UI.sectionMeta[title]
-	local code = meta and meta[1] or title:sub(1, 2):upper()
-	local subtitle = meta and meta[2]
-	local master = meta and meta[3]
-
 	-- The header stays at layout order 1; the whitelist rebuild depends on it.
 	local header = newInstance("TextButton", {
-		Size = UDim2.new(1, 0, 0, 48),
+		Size = UDim2.new(1, 0, 0, 30),
 		BackgroundTransparency = 1,
 		Text = "",
 		AutoButtonColor = false,
 		LayoutOrder = nextOrder(card),
 	}, card)
-	local badge = newInstance("Frame", {
-		Position = UDim2.fromOffset(12, 8),
-		Size = UDim2.fromOffset(32, 32),
-		BackgroundTransparency = 0.8,
+	corner(themeBind(newInstance("Frame", {
+		Position = UDim2.fromOffset(10, 9),
+		Size = UDim2.fromOffset(3, 12),
 		BorderSizePixel = 0,
-	}, header)
-	themeBind(badge, "BackgroundColor3")
-	corner(badge, 9)
-	themeBind(newInstance("UIStroke", { Thickness = 1, Transparency = 0.5 }, badge), "Color")
+	}, header), "BackgroundColor3"), 2)
 	themeBind(newInstance("TextLabel", {
-		Size = UDim2.fromScale(1, 1),
+		Position = UDim2.fromOffset(20, 0),
+		Size = UDim2.new(1, -50, 1, 0),
 		BackgroundTransparency = 1,
-		Text = code,
-		Font = Enum.Font.GothamBold,
-		TextSize = 12,
-	}, badge), "TextColor3")
-	newInstance("TextLabel", {
-		Position = UDim2.fromOffset(54, subtitle and 7 or 0),
-		Size = UDim2.new(1, -110, 0, subtitle and 20 or 48),
-		BackgroundTransparency = 1,
-		Text = title,
-		TextColor3 = COLORS.text,
+		Text = title:upper(),
 		TextXAlignment = Enum.TextXAlignment.Left,
-		TextTruncate = Enum.TextTruncate.AtEnd,
 		Font = Enum.Font.GothamBold,
-		TextSize = 14,
-	}, header)
-	if subtitle then
-		newInstance("TextLabel", {
-			Position = UDim2.fromOffset(54, 26),
-			Size = UDim2.new(1, -110, 0, 16),
-			BackgroundTransparency = 1,
-			Text = subtitle,
-			TextColor3 = COLORS.dim,
-			TextXAlignment = Enum.TextXAlignment.Left,
-			TextTruncate = Enum.TextTruncate.AtEnd,
-			Font = Enum.Font.Gotham,
-			TextSize = 11,
-		}, header)
-	end
-
+		TextSize = 11,
+	}, header), "TextColor3")
 	local chevron = newInstance("TextLabel", {
-		AnchorPoint = Vector2.new(1, 0.5),
-		Position = UDim2.new(1, -10, 0.5, 0),
+		AnchorPoint = Vector2.new(1, 0),
+		Position = UDim2.new(1, -10, 0, 0),
 		Size = UDim2.fromOffset(20, 30),
 		BackgroundTransparency = 1,
 		Text = "–",
@@ -4409,55 +4475,6 @@ local function addSection(page, title)
 		Font = Enum.Font.GothamBold,
 		TextSize = 14,
 	}, header)
-
-	-- Round power button that flips the section's main setting.
-	if master and type(Settings[master]) == "boolean" then
-		local power = newInstance("TextButton", {
-			AnchorPoint = Vector2.new(1, 0.5),
-			Position = UDim2.new(1, -36, 0.5, 0),
-			Size = UDim2.fromOffset(26, 26),
-			BackgroundTransparency = 1,
-			Text = "",
-			AutoButtonColor = false,
-			ZIndex = 2,
-		}, header)
-		corner(power, 13)
-		local ring = newInstance("UIStroke", { Thickness = 1.5 }, power)
-		local dot = newInstance("Frame", {
-			AnchorPoint = Vector2.new(0.5, 0.5),
-			Position = UDim2.fromScale(0.5, 0.5),
-			Size = UDim2.fromOffset(10, 10),
-			BorderSizePixel = 0,
-			ZIndex = 2,
-		}, power)
-		corner(dot, 5)
-
-		local function paint(animate)
-			local on = Settings[master] == true
-			local color = on and COLORS.accent or COLORS.off
-			local fade = on and 0 or 0.4
-			if animate then
-				tween(ring, { Color = color }, QUICK)
-				tween(dot, { BackgroundColor3 = color, BackgroundTransparency = fade }, QUICK)
-			else
-				ring.Color = color
-				dot.BackgroundColor3 = color
-				dot.BackgroundTransparency = fade
-			end
-		end
-
-		paint(false)
-		register(master, paint, power)
-		connect(power.MouseButton1Click, function()
-			Settings[master] = not Settings[master]
-			local refresh = uiRefreshers[master]
-			if refresh then
-				refresh(true)
-			end
-
-			notify(title .. (Settings[master] and " enabled" or " disabled"), Settings[master] and "good" or "dim")
-		end)
-	end
 
 	local key = (UI.pageNames[page] or "?") .. "/" .. title
 	local section = {
@@ -4486,18 +4503,17 @@ end
 function CompLarper.frost(card)
 	newInstance("UIGradient", {
 		Color = ColorSequence.new({
-			ColorSequenceKeypoint.new(0, Color3.fromRGB(62, 30, 108)),
-			ColorSequenceKeypoint.new(1, Color3.fromRGB(22, 12, 44)),
+			ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 255, 255)),
+			ColorSequenceKeypoint.new(1, Color3.fromRGB(176, 166, 204)),
 		}),
-		Rotation = 125,
+		Rotation = 90,
 	}, card)
-
-	-- A violet edge that follows the accent, like a lit panel.
-	themeBind(newInstance("UIStroke", {
-		Transparency = 0.4,
-		Thickness = 1.5,
+	newInstance("UIStroke", {
+		Color = Color3.new(1, 1, 1),
+		Transparency = 0.68,
+		Thickness = 1,
 		ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
-	}, card), "Color")
+	}, card)
 end
 
 ---Build a row with a title and a wrapped subtitle on the left; controls go on the right.
@@ -5309,56 +5325,11 @@ end
 ---Set the sky gradient; the scene is always pink, whatever the accent theme.
 function CompLarper.recolorScene()
 	backdropGradient.Rotation = 90
-	if Settings.uiTheme == "Midnight" then
-		backdropGradient.Color = ColorSequence.new({
-			ColorSequenceKeypoint.new(0, Color3.fromRGB(10, 6, 24)),
-			ColorSequenceKeypoint.new(0.6, Color3.fromRGB(20, 10, 44)),
-			ColorSequenceKeypoint.new(1, Color3.fromRGB(34, 14, 66)),
-		})
-		return
-	end
-
 	backdropGradient.Color = ColorSequence.new({
 		ColorSequenceKeypoint.new(0, Color3.fromRGB(206, 138, 196)),
 		ColorSequenceKeypoint.new(0.55, Color3.fromRGB(255, 172, 206)),
 		ColorSequenceKeypoint.new(1, Color3.fromRGB(255, 216, 218)),
 	})
-end
-
----Dark backdrop: faint stars and two slow violet glows, no scene.
----@param parent Frame
-function CompLarper.buildNight(parent)
-	UI.blooms, UI.trees, UI.stars, UI.mist, UI.hills, UI.rays, UI.bokeh = {}, {}, {}, {}, {}, {}, {}
-	UI.sun = {}
-	table.clear(particles)
-
-	for _ = 1, 34 do
-		local size = math.random(2, 3)
-		local star = newInstance("Frame", {
-			AnchorPoint = Vector2.new(0.5, 0.5),
-			Position = UDim2.fromScale(math.random(), math.random()),
-			Size = UDim2.fromOffset(size, size),
-			BackgroundColor3 = Color3.fromRGB(200, 170, 255),
-			BackgroundTransparency = 0.7,
-			BorderSizePixel = 0,
-			ZIndex = 0,
-		}, parent)
-		corner(star, 2)
-		table.insert(UI.stars, { frame = star, phase = math.random() * 6 })
-	end
-
-	for _, glow in ipairs({ { 0.12, 0.2, 380 }, { 0.88, 0.9, 440 } }) do
-		local orb = newInstance("Frame", {
-			AnchorPoint = Vector2.new(0.5, 0.5),
-			Position = UDim2.fromScale(glow[1], glow[2]),
-			Size = UDim2.fromOffset(glow[3], glow[3]),
-			BackgroundColor3 = Color3.fromRGB(120, 50, 200),
-			BackgroundTransparency = 0.88,
-			BorderSizePixel = 0,
-			ZIndex = 0,
-		}, parent)
-		corner(orb, glow[3])
-	end
 end
 
 ---Apply the card frost and animate the blossom scene while the window is open.
@@ -5665,6 +5636,7 @@ end
 
 ---Turn every combat feature off at once.
 function CompLarper.disableAll()
+	CompLarper.stopPattern()
 	for _, bind in ipairs(TOGGLE_BINDS) do
 		Settings[bind.setting] = false
 	end
@@ -5708,899 +5680,7 @@ function CompLarper.resetSettings()
 	notify("Settings reset to defaults", "good")
 end
 
--- Scoped so the flag helpers do not eat into the chunk's local limit.
-local buildFlagPage
-do
--- Flags the editor has applied this session; survives re-executes so Reset still has the originals.
-local appliedFlags = shared.CompLarperFlags or {}
-shared.CompLarperFlags = appliedFlags
-
--- Prefixes stripped when the executor wants the bare flag name.
-local FLAG_PREFIXES = { "^DFFlag", "^SFFlag", "^FFlag", "^DFInt", "^SFInt", "^FInt", "^DFString", "^FString", "^DFLog", "^FLog" }
-
--- Quick flags; Roblox renames these between versions, so the editor reports any it cannot find.
-local FLAG_PRESETS = {
-	{
-		title = "Unlock FPS",
-		subtitle = "Raises the task scheduler frame cap",
-		flags = { { "DFIntTaskSchedulerTargetFps", "9999" } },
-	},
-	{
-		title = "Show FPS Counter",
-		subtitle = "Debug FPS readout in the corner",
-		flags = { { "FFlagDebugDisplayFPS", "True" } },
-	},
-	{
-		title = "Shadows Off",
-		subtitle = "Drops the shadow intensity to zero",
-		flags = { { "FIntRenderShadowIntensity", "0" } },
-	},
-	{
-		title = "Grass Off",
-		subtitle = "Pulls the grass draw distance in to nothing",
-		flags = { { "FIntFRMMinGrassDistance", "0" }, { "FIntFRMMaxGrassDistance", "0" } },
-	},
-	{
-		title = "Gray Sky",
-		subtitle = "Flat gray sky, cheaper to render",
-		flags = { { "FFlagDebugSkyGray", "True" } },
-	},
-	{
-		title = "Performance Pack",
-		subtitle = "183 flags: graphics, network and physics tuning",
-		flags = {
-			{ "FFlagDebugDisableTelemetryV2Stat", "True" },
-			{ "DFIntRakNetMtuValue1InBytes", "1396" },
-			{ "DFIntMinNetworkLoopMs", "1" },
-			{ "FFlagDebugGraphicsPreferVulkan", "False" },
-			{ "DFIntCSGLevelOfDetailSwitchingDistanceL23", "3" },
-			{ "FFlagEnableParallelPhysicsJobs", "True" },
-			{ "DFIntRakNetNakResendDelayMs", "1" },
-			{ "DFFlagRakNetFixBwCollapse", "False" },
-			{ "FFlagPhysicsUseMultithreadedSolver", "True" },
-			{ "FIntRenderGrassDetailStrands", "0" },
-			{ "FFlagNetworkSettingsAllowPredictiveInput", "True" },
-			{ "FFlagDebugGraphicsPreferD3D11", "True" },
-			{ "DFIntRakNetMtuValue3InBytes", "1250" },
-			{ "FFlagGraphicsDisableBloom", "True" },
-			{ "DFIntRakNetApplicationFeedbackScaleUpFactorHundredthPercent", "0" },
-			{ "FFlagFixGraphicsQuality", "True" },
-			{ "FFlagNetworkSettingsEnableRealtimeDataDelivery", "True" },
-			{ "DFFlagTextureQualityOverrideEnabled", "True" },
-			{ "FFlagGraphicsGLEnableHQShadersExclusion", "False" },
-			{ "FFlagOptimizeNetworkRouting", "True" },
-			{ "DFFlagGameNetFixReplicationSkipBug", "True" },
-			{ "FFlagNetworkSettingsIncomingReplicationThrottle", "False" },
-			{ "DFIntRakNetSelectTimeoutMs", "1" },
-			{ "FIntRenderLocalLightUpdatesMax", "2" },
-			{ "FFlagDebugGraphicsPreferD3D11FL10", "True" },
-			{ "FFlagGraphicsFixMsaaInGuiScene", "True" },
-			{ "FFlagNetworkSettingsUseHighPriorityPings", "True" },
-			{ "DFIntNetworkInProcessLimitGameplayMsClient", "0" },
-			{ "FFlagTerrainShadows", "False" },
-			{ "FFlagRenderParticles", "False" },
-			{ "DFIntRakNetApplicationFeedbackScaleUpThresholdPercent", "0" },
-			{ "FIntRenderShadowmapBias", "100" },
-			{ "FFlagRenderShadows", "False" },
-			{ "DFIntConnectionMTUSize", "1396" },
-			{ "FFlagTaskSchedulerLimitTargetFpsTo2402", "False" },
-			{ "FFlagParallelRendering", "True" },
-			{ "FFlagRenderHighlight", "False" },
-			{ "FFlagGraphicsDisableDepthOfField", "True" },
-			{ "DFIntRaknetBandwidthPingSendEveryXSeconds", "1" },
-			{ "FIntRenderLocalLightFadeInMs", "0" },
-			{ "DFFlagRakNetUnblockSelectOnShutdownByWritingToSocket", "True" },
-			{ "DFIntClientNetworkInfluxHundredthsPercentage", "0" },
-			{ "FFlagRenderDebugCheckThreading2", "True" },
-			{ "FFlagGraphicsDisableSunRays", "True" },
-			{ "FIntRakNetResendBufferArrayLength", "128" },
-			{ "FIntTargetRefreshRate", "100000" },
-			{ "DFIntPerformanceControlTextureQualityBestUtility", "-1" },
-			{ "FFlagGraphicsEnableFrameFlipLate", "False" },
-			{ "FFlagDebugDisplayFPS", "True" },
-			{ "FIntRuntimeMaxNumOfThreads", "2147483647" },
-			{ "DFIntMinimalNetworkPrediction", "0.1" },
-			{ "FFlagGraphicsDisableLightingBlur", "True" },
-			{ "FFlagDebugDisableTelemetryEventIngest", "True" },
-			{ "DFIntCSGLevelOfDetailSwitchingDistance", "1" },
-			{ "DFIntRakNetLoopMs", "1" },
-			{ "DFIntTaskSchedulerTargetFps", "595959" },
-			{ "DFIntMegaReplicatorNetworkQualityProcessorUnit", "10" },
-			{ "DFIntRakNetResendRttMultiple", "2" },
-			{ "FIntRenderLocalLightUpdatesMin", "6" },
-			{ "FIntRomarkStartWithGraphicQualityLevel", "10" },
-			{ "DFFlagDisableFastLogTelemetry", "True" },
-			{ "FFlagNetworkSettingsProcessPacketsOnMultipleThreads", "True" },
-			{ "DFFlagPhysicsMechanismCacheOptimizeAlloc", "true" },
-			{ "DFFlagSampleAndRefreshRakPing", "True" },
-			{ "FFlagDebugCheckRenderThreading", "True" },
-			{ "DFIntPlayerNetworkUpdateRate", "60" },
-			{ "FFlagRenderNoLowFrmBloom", "True" },
-			{ "FFlagNetworkSettingsUseNewPacketScheduler", "True" },
-			{ "DFIntNetworkLatencyTolerance", "1" },
-			{ "DFIntAnimationLodFacsDistanceMin", "10" },
-			{ "FFlagGraphicsDisablePostEffects", "True" },
-			{ "FFlagGlobalShadows", "False" },
-			{ "FIntTaskSchedulerThreadMin", "4" },
-			{ "FFlagOptimizeNetworkTransport", "True" },
-			{ "DFIntGameNetCompressionLodByteBudgetThresholdPct", "0" },
-			{ "DFFlagSimSolverOptimizeGeometricStiffness4", "True" },
-			{ "FFlagOptimizeNetwork", "True" },
-			{ "DFFlagRakNetEnablePoll", "True" },
-			{ "FFlagNetworkSettingsEnableLagCompensation", "True" },
-			{ "FFlagDebugDisableTelemetryV2Event", "True" },
-			{ "FFlagDisablePostFx", "True" },
-			{ "FFlagGraphicsGLEnableSuperHQShadersExclusion", "False" },
-			{ "FIntFRMMaxGrassDistance", "0" },
-			{ "FLogNetwork", "7" },
-			{ "DFIntRenderingThrottleDelayInMS", "1" },
-			{ "DFFlagNetworkSchemaImprovements", "True" },
-			{ "DFIntWaitOnUpdateNetworkLoopEndedMS", "100" },
-			{ "FFlagNetworkSettingsEnableParallelSends", "True" },
-			{ "FIntHSRClusterSymmetryDistancePercent", "10000" },
-			{ "DFIntNetworkSchemaCompressionRatio", "0" },
-			{ "FFlagGraphicsEnableLowQualityDOF", "True" },
-			{ "FFlagRenderLegacyShadowsQualityRefactor", "True" },
-			{ "DFIntNetworkQualityResponderUnit", "10" },
-			{ "DFIntCSGLevelOfDetailSwitchingDistanceL34", "4" },
-			{ "FFlagDebugRenderingSetDeterministic", "True" },
-			{ "DFFlagTrackNetworkSenderStall", "True" },
-			{ "DFIntCSGLevelOfDetailSwitchingDistanceL12", "2" },
-			{ "DFIntGraphicsOptimizationModeMaxFrameTimeTargetMs", "20" },
-			{ "DFFlagGraphicsQualityUsageTelemetry", "False" },
-			{ "DFIntNetworkQualityResponderMaxWaitTime", "1" },
-			{ "FIntRenderShadowIntensity", "0" },
-			{ "DFIntTextureQualityOverride", "3" },
-			{ "DFFlagSimSolverOptimizeLDLCache", "True" },
-			{ "DFIntNetworkPrediction", "120" },
-			{ "FFlagGraphicsTextureStreaming", "True" },
-			{ "DFFlagRakNetDetectRecvThreadOverload", "True" },
-			{ "DFIntRakNetPingFrequencyMillisecond", "2000" },
-			{ "DFIntAnimationLodFacsDistanceMax", "50" },
-			{ "FFlagRenderCSM", "False" },
-			{ "FFlagGraphicsDisableAnisotropicFiltering", "True" },
-			{ "FFlagGraphicsDisableColorCorrection", "True" },
-			{ "FIntTaskSchedulerAutoThreadLimit", "10" },
-			{ "DFFlagDebugRenderForceTechnologyVoxel", "True" },
-			{ "FIntFRMMinGrassDistance", "0" },
-			{ "FFlagGraphicsLowQualityTerrain", "True" },
-			{ "FFlagNetworkSettingsSenderRate", "60" },
-			{ "DFFlagOptimizeClusterCacheAlloc", "True" },
-			{ "FFlagOptimizeServerTickRate", "True" },
-			{ "DFIntRakNetMtuValue2InBytes", "1337" },
-			{ "FFlagHandleAltEnterFullscreenManually", "False" },
-			{ "DFFlagDisableDPIScale", "True" },
-			{ "FIntDebugForceMSAASamples", "4" },
-			{ "DFIntGameNetPVHeaderRotationalVelocityZeroCutoffExponent", "-5000" },
-			{ "DFIntTimestepArbiterAngAccelerationThresholdThou", "1073741823" },
-			{ "DFIntMaxFrameBufferSize", "2147483647" },
-			{ "DFFlagSimStepPhysicsCheckTimeStep", "True" },
-			{ "DFIntReplicatorTopContainerCountLimit", "2147483647" },
-			{ "FFlagEnablePhysicsAdaptiveTimeSteppingIXP", "True" },
-			{ "DFIntTimestepArbiterBoundingBoxIntersectionThresholdThou1", "1073741823" },
-			{ "DFIntGameNetDontSendRedundantDeltaThresholdMillionth", "1" },
-			{ "DFIntGameNetPVHeaderTranslationZeroCutoffExponent", "-5000" },
-			{ "DFIntRuntimeConcurrency", "2147483647" },
-			{ "DFIntTimestepArbiterHumanoidLinearVelThreshold", "1" },
-			{ "DFIntTimestepArbiterCharacteristicLengthThou", "1073741823" },
-			{ "DFIntTimestepArbiterBoundingBoxIntersectionThresholdThou2", "2147483646" },
-			{ "DFIntMaxAverageFrameDelayExceedFactor", "2147483647" },
-			{ "FIntMaxTimestepMultiplierContstraint", "2147483647" },
-			{ "DFIntMemoryUtilityCurveBaseHundrethsPercent", "2147483647" },
-			{ "DFIntAssetPreloading", "2147483647" },
-			{ "FIntInterpolationAwareTargetTimeLerpHundredth", "20" },
-			{ "DFIntTimestepArbiterCollidingHumanoidTsm", "150" },
-			{ "DFIntTimestepArbiterConditionNumberThresholdThou", "1000" },
-			{ "DFIntReplicationMaxPacketSize", "2147483647" },
-			{ "DFIntSimAdaptiveHumanoidPDControllerSubstepMultiplier", "150" },
-			{ "DFIntTargetTimeDelayFactorTenths", "2147483647" },
-			{ "DFFlagSimAdaptiveAdjustTimestepForControllerManager", "False" },
-			{ "DFIntTimestepArbiterHumanoidTurningVelThreshold", "1" },
-			{ "FIntMaxTimestepMultiplierIntegrationError", "2147483647" },
-			{ "DFIntTimestepArbiterThresholdCFLThou", "5000000" },
-			{ "DFIntInterpolationFrameRotVelocityThresholdMillionth", "5" },
-			{ "DFIntGameNetDontSendRedundantDeltaPositionMillionth", "1" },
-			{ "DFIntSimDefaultHumanoidTimestepMultiplier", "150" },
-			{ "FFlagGameBasicSettingsFramerateCap5", "False" },
-			{ "DFIntMemoryUtilityCurveNumSegments", "2147483647" },
-			{ "DFIntSimExplicitlyCappedTimestepMultiplier", "2147483646" },
-			{ "DFIntGameNetPVHeaderRotationOrientIdToleranceExponent", "-2147483647" },
-			{ "DFFlagDebugSimUseManualTimestepMultiplier", "False" },
-			{ "DFIntSimTimestepMultiplierDebounceCount", "2" },
-			{ "DFIntTimestepArbiterOmegaThou", "1073741823" },
-			{ "DFIntInterpolationFrameVelocityThresholdMillionth", "5" },
-			{ "DFIntTimestepArbiterVelocityCriteriaThresholdTwoDt", "2147483646" },
-			{ "DFIntTimestepArbiterVelocityCriteriaThresholdFourDt", "1073741823" },
-			{ "DFIntGameNetPVHeaderLinearVelocityZeroCutoffExponent", "-5000" },
-			{ "FIntMaxTimestepMultiplierBuoyancy", "2147483647" },
-			{ "FIntMaxTimestepMultiplierHumanoid", "2147483647" },
-			{ "FIntMaxTimestepMultiplierVelocity", "2147483647" },
-			{ "DFIntGameNetDontSendRedundantNumTimes", "1" },
-			{ "DFIntTargetTimeDelayFacctorTenths", "10" },
-			{ "FIntMaxTimestepMultiplierAcceleration", "2147483647" },
-			{ "DFIntReplicatorJoinDiagnosticLargeInstancesToKeep", "2147483647" },
-			{ "DFIntTimestepArbiterAccelerationModelFactorThou", "1000" },
-			{ "DFIntInterpolationFramePositionThresholdMillionth", "5" },
-			{ "DFFlagUseNewHumanoidNetworkOwnership", "True" },
-			{ "DFFlagHumanoidParallelMove", "True" },
-			{ "DFFlagHumanoidParallelJump", "True" },
-			{ "DFFlagEnablePhysicsPrediction", "True" },
-			{ "DFIntHumanoidNetworkOwnershipDelay", "0" },
-			{ "DFIntCharacterMovementReplicationRate", "240" },
-			{ "DFIntPhysicsSenderRate", "240" },
-			{ "DFIntNetworkInterpolationDelay", "0" },
-			{ "DFIntPingCompensationBias", "0" },
-			{ "DFFlagNetworkUseClientPrediction", "True" },
-			{ "DFFlagNetworkSkipResendOnMinorCorrection", "True" },
-		},
-	},
-}
-
----Read a flag through the executor.
----@param name string
----@return string?
-local function readFlag(name)
-	if not getfflag then
-		return nil
-	end
-
-	local ok, value = pcall(getfflag, name)
-	if ok and value ~= nil and tostring(value) ~= "" then
-		return tostring(value)
-	end
-
-	return nil
-end
-
----Find the spelling of a flag name the executor recognizes.
----@param name string
----@return string?
----@return string?
-local function resolveFlag(name)
-	local candidates = { name }
-	for _, prefix in ipairs(FLAG_PREFIXES) do
-		if name:find(prefix) then
-			table.insert(candidates, (name:gsub(prefix, "")))
-		end
-	end
-
-	for _, candidate in ipairs(candidates) do
-		local value = readFlag(candidate)
-		if value ~= nil then
-			return candidate, value
-		end
-	end
-
-	return nil, nil
-end
-
----Turn what was typed into the string the flag expects.
----@param name string
----@param value string
----@return string
-local function normalizeFlagValue(name, value)
-	local lowered = value:lower()
-	local ok, kind = pcall(function()
-		return getfflagtype and getfflagtype(name) or ""
-	end)
-
-	local isBool = ok and tostring(kind):lower():find("bool") ~= nil
-	if lowered == "true" or lowered == "false" or (isBool and (lowered == "1" or lowered == "0")) then
-		local on = lowered == "true" or lowered == "1"
-		return on and "True" or "False"
-	end
-
-	return value
-end
-
----Set a flag and remember what it was before.
----@param rawName string
----@param rawValue string
----@return boolean
----@return string
-local function applyFlag(rawName, rawValue)
-	local name = rawName:gsub("%s", "")
-	local value = rawValue:match("^%s*(.-)%s*$")
-
-	if name == "" then
-		return false, "Enter a flag name"
-	end
-
-	if not setfflag then
-		return false, "No setfflag"
-	end
-
-	local resolved, current = resolveFlag(name)
-	if not resolved then
-		return false, "Unknown flag"
-	end
-
-	local normalized = normalizeFlagValue(resolved, value)
-	local ok = pcall(setfflag, resolved, normalized)
-	if not ok then
-		return false, "Set failed"
-	end
-
-	local original = appliedFlags[resolved] and appliedFlags[resolved].original or current
-	appliedFlags[resolved] = { value = readFlag(resolved) or normalized, original = original }
-
-	return true, resolved .. " = " .. appliedFlags[resolved].value
-end
-
----Put a flag back to the value it had before the editor touched it.
----@param name string
----@return boolean
-local function resetFlag(name)
-	local entry = appliedFlags[name]
-	if not entry then
-		return false
-	end
-
-	appliedFlags[name] = nil
-	if entry.original == nil then
-		return false
-	end
-
-	return pcall(setfflag, name, entry.original)
-end
-
----Build the FFlags page: a Voidstrap style flag grid with a toolbar, dialogs and presets.
----@param content Frame
----@param sidebar Frame
-function buildFlagPage(content, sidebar)
-	local flagPage = addPage("FFlags", 6, content, sidebar)
-	local status = "Ready"
-	local selected = nil
-	local showPresets = false
-	local filter = ""
-	local refresh
-
-	---Every spelling of a flag name the executor might use.
-	---@param name string
-	---@return string[]
-	local function variants(name)
-		local list = { name }
-		for _, prefix in ipairs(FLAG_PREFIXES) do
-			if name:find(prefix) then
-				table.insert(list, (name:gsub(prefix, "")))
-			end
-		end
-
-		return list
-	end
-
-	-- Which preset a flag belongs to, shown in the Preset column.
-	local presetOf = {}
-	for _, preset in ipairs(FLAG_PRESETS) do
-		for _, flag in ipairs(preset.flags) do
-			for _, name in ipairs(variants(flag[1])) do
-				presetOf[name] = preset.title
-			end
-		end
-	end
-
-	---Make a flat button for the toolbar and the dialogs.
-	local function makeButton(parent, text, width, order, callback, primary)
-		local button = newInstance("TextButton", {
-			Size = UDim2.fromOffset(width, 26),
-			BackgroundColor3 = primary and COLORS.accentDark or COLORS.off,
-			BorderSizePixel = 0,
-			Text = text,
-			TextColor3 = COLORS.text,
-			Font = Enum.Font.GothamMedium,
-			TextSize = 12,
-			LayoutOrder = order,
-		}, parent)
-		corner(button, 6)
-		if primary then
-			themeBind(button, "BackgroundColor3", "accentDark")
-		end
-
-		connect(button.MouseButton1Click, callback)
-		return button
-	end
-
-	---Make a dark input box with a placeholder.
-	local function makeBox(parent, placeholder, height, order, multiline)
-		local holder = newInstance("Frame", {
-			Size = UDim2.new(1, 0, 0, height),
-			BackgroundColor3 = COLORS.ink,
-			BackgroundTransparency = 0.35,
-			BorderSizePixel = 0,
-			LayoutOrder = order,
-		}, parent)
-		corner(holder, 6)
-		outline(holder, 0.85)
-		newInstance("UIPadding", {
-			PaddingLeft = UDim.new(0, 8),
-			PaddingRight = UDim.new(0, 8),
-			PaddingTop = UDim.new(0, multiline and 6 or 0),
-		}, holder)
-
-		return newInstance("TextBox", {
-			Size = UDim2.fromScale(1, 1),
-			BackgroundTransparency = 1,
-			Text = "",
-			PlaceholderText = placeholder,
-			PlaceholderColor3 = COLORS.dim,
-			TextColor3 = COLORS.text,
-			TextXAlignment = Enum.TextXAlignment.Left,
-			TextYAlignment = multiline and Enum.TextYAlignment.Top or Enum.TextYAlignment.Center,
-			TextWrapped = multiline == true,
-			MultiLine = multiline == true,
-			TextTruncate = multiline and Enum.TextTruncate.None or Enum.TextTruncate.AtEnd,
-			ClearTextOnFocus = false,
-			Font = multiline and Enum.Font.Code or Enum.Font.GothamMedium,
-			TextSize = multiline and 11 or 12,
-		}, holder)
-	end
-
-	-- One wide card holds the whole editor so the section can collapse as a unit.
-	local card = addSection(flagPage, "Fast Flag Editor")
-	local editor = newInstance("Frame", {
-		Size = UDim2.new(1, 0, 0, 0),
-		AutomaticSize = Enum.AutomaticSize.Y,
-		BackgroundTransparency = 1,
-		LayoutOrder = nextOrder(card),
-	}, card)
-	newInstance("UIListLayout", { Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder }, editor)
-	newInstance("UIPadding", {
-		PaddingTop = UDim.new(0, 4),
-		PaddingBottom = UDim.new(0, 12),
-		PaddingLeft = UDim.new(0, 12),
-		PaddingRight = UDim.new(0, 12),
-	}, editor)
-
-	local section = UI.sectionOf[card]
-	table.insert(section.rows, { row = editor, text = "fast flag editor fflags flags voidstrap" })
-	if section.collapsed then
-		refreshSection(section)
-	end
-
-	-- Search bar.
-	local searchBox = makeBox(editor, "Search flags", 28, 1, false)
-	connect(searchBox:GetPropertyChangedSignal("Text"), function()
-		filter = searchBox.Text
-		refresh()
-	end)
-
-	-- Toolbar.
-	local toolbar = newInstance("Frame", {
-		Size = UDim2.new(1, 0, 0, 0),
-		AutomaticSize = Enum.AutomaticSize.Y,
-		BackgroundTransparency = 1,
-		LayoutOrder = 2,
-	}, editor)
-	newInstance("UIListLayout", {
-		FillDirection = Enum.FillDirection.Horizontal,
-		Padding = UDim.new(0, 6),
-		Wraps = true,
-		SortOrder = Enum.SortOrder.LayoutOrder,
-	}, toolbar)
-
-	-- Dialogs: only one is open at a time.
-	local function makeDialog(title, order)
-		local dialog = newInstance("Frame", {
-			Size = UDim2.new(1, 0, 0, 0),
-			AutomaticSize = Enum.AutomaticSize.Y,
-			BackgroundColor3 = COLORS.ink,
-			BackgroundTransparency = 0.45,
-			BorderSizePixel = 0,
-			Visible = false,
-			LayoutOrder = order,
-		}, editor)
-		corner(dialog, 10)
-		outline(dialog, 0.8)
-		newInstance("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, dialog)
-		newInstance("UIPadding", {
-			PaddingTop = UDim.new(0, 10),
-			PaddingBottom = UDim.new(0, 10),
-			PaddingLeft = UDim.new(0, 10),
-			PaddingRight = UDim.new(0, 10),
-		}, dialog)
-		newInstance("TextLabel", {
-			Size = UDim2.new(1, 0, 0, 18),
-			BackgroundTransparency = 1,
-			Text = title,
-			TextColor3 = COLORS.text,
-			TextXAlignment = Enum.TextXAlignment.Left,
-			Font = Enum.Font.GothamBold,
-			TextSize = 13,
-			LayoutOrder = 1,
-		}, dialog)
-
-		local buttons = newInstance("Frame", {
-			Size = UDim2.new(1, 0, 0, 26),
-			BackgroundTransparency = 1,
-			LayoutOrder = 10,
-		}, dialog)
-		newInstance("UIListLayout", {
-			FillDirection = Enum.FillDirection.Horizontal,
-			Padding = UDim.new(0, 6),
-			SortOrder = Enum.SortOrder.LayoutOrder,
-		}, buttons)
-
-		return dialog, buttons
-	end
-
-	local addDialog, addButtons = makeDialog("Add New Flag", 3)
-	local nameBox = makeBox(addDialog, "Flag name, like DFIntTaskSchedulerTargetFps", 28, 2, false)
-	local valueBox = makeBox(addDialog, "Value: True, False, a number or text", 28, 3, false)
-
-	local importDialog, importButtons = makeDialog("Import JSON", 4)
-	local importBox = makeBox(importDialog, '{ "DFIntTaskSchedulerTargetFps": "9999" }', 96, 2, true)
-
-	local function showDialog(which)
-		addDialog.Visible = which == "add"
-		importDialog.Visible = which == "import"
-	end
-
-	-- Table header.
-	local header = newInstance("Frame", {
-		Size = UDim2.new(1, 0, 0, 24),
-		BackgroundTransparency = 1,
-		LayoutOrder = 5,
-	}, editor)
-	for _, column in ipairs({
-		{ "NAME", UDim2.new(0, 8, 0, 0), UDim2.new(0.5, -8, 1, 0) },
-		{ "VALUE", UDim2.new(0.5, 8, 0, 0), UDim2.new(0.32, -8, 1, 0) },
-		{ "PRESET", UDim2.new(0.82, 0, 0, 0), UDim2.new(0.18, 0, 1, 0) },
-	}) do
-		newInstance("TextLabel", {
-			Position = column[2],
-			Size = column[3],
-			BackgroundTransparency = 1,
-			Text = column[1],
-			TextColor3 = COLORS.dim,
-			TextXAlignment = Enum.TextXAlignment.Left,
-			Font = Enum.Font.GothamBold,
-			TextSize = 10,
-		}, header)
-	end
-
-	local underline = newInstance("Frame", {
-		AnchorPoint = Vector2.new(0, 1),
-		Position = UDim2.fromScale(0, 1),
-		Size = UDim2.new(1, 0, 0, 1),
-		BackgroundTransparency = 0.5,
-		BorderSizePixel = 0,
-	}, header)
-	themeBind(underline, "BackgroundColor3")
-
-	-- The grid.
-	local list = newInstance("ScrollingFrame", {
-		Size = UDim2.new(1, 0, 0, 250),
-		BackgroundColor3 = COLORS.ink,
-		BackgroundTransparency = 0.55,
-		BorderSizePixel = 0,
-		ScrollBarThickness = 3,
-		AutomaticCanvasSize = Enum.AutomaticSize.Y,
-		CanvasSize = UDim2.new(),
-		LayoutOrder = 6,
-	}, editor)
-	corner(list, 8)
-	themeBind(list, "ScrollBarImageColor3", "accentDark")
-	newInstance("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder }, list)
-
-	local footer = newInstance("TextLabel", {
-		Size = UDim2.new(1, 0, 0, 16),
-		BackgroundTransparency = 1,
-		Text = "",
-		TextColor3 = COLORS.dim,
-		TextXAlignment = Enum.TextXAlignment.Left,
-		Font = Enum.Font.Gotham,
-		TextSize = 11,
-		LayoutOrder = 7,
-	}, editor)
-
-	---Add one row to the grid: name to pick it, value to edit it, preset it belongs to.
-	local function addRow(index, entry)
-		local isSelected = selected == entry.name
-		local row = newInstance("Frame", {
-			Size = UDim2.new(1, 0, 0, 28),
-			BackgroundColor3 = isSelected and COLORS.accent or COLORS.card,
-			BackgroundTransparency = isSelected and 0.7 or (index % 2 == 0 and 0.6 or 0.85),
-			BorderSizePixel = 0,
-			LayoutOrder = index,
-		}, list)
-
-		local pick = newInstance("TextButton", {
-			Size = UDim2.new(0.5, 0, 1, 0),
-			BackgroundTransparency = 1,
-			Text = "",
-			AutoButtonColor = false,
-		}, row)
-		newInstance("TextLabel", {
-			Position = UDim2.fromOffset(8, 0),
-			Size = UDim2.new(1, -12, 1, 0),
-			BackgroundTransparency = 1,
-			Text = entry.name,
-			TextColor3 = entry.applied and COLORS.text or COLORS.dim,
-			TextXAlignment = Enum.TextXAlignment.Left,
-			TextTruncate = Enum.TextTruncate.AtEnd,
-			Font = Enum.Font.GothamMedium,
-			TextSize = 12,
-		}, pick)
-
-		local holder = newInstance("Frame", {
-			AnchorPoint = Vector2.new(0, 0.5),
-			Position = UDim2.new(0.5, 8, 0.5, 0),
-			Size = UDim2.new(0.32, -8, 0, 22),
-			BackgroundColor3 = COLORS.off,
-			BackgroundTransparency = 0.3,
-			BorderSizePixel = 0,
-		}, row)
-		corner(holder, 5)
-		newInstance("UIPadding", { PaddingLeft = UDim.new(0, 6), PaddingRight = UDim.new(0, 6) }, holder)
-		local box = newInstance("TextBox", {
-			Size = UDim2.fromScale(1, 1),
-			BackgroundTransparency = 1,
-			Text = entry.value,
-			TextColor3 = entry.applied and COLORS.good or COLORS.dim,
-			TextXAlignment = Enum.TextXAlignment.Left,
-			TextTruncate = Enum.TextTruncate.AtEnd,
-			ClearTextOnFocus = false,
-			Font = Enum.Font.Code,
-			TextSize = 12,
-		}, holder)
-
-		newInstance("TextLabel", {
-			Position = UDim2.fromScale(0.82, 0),
-			Size = UDim2.fromScale(0.18, 1),
-			BackgroundTransparency = 1,
-			Text = entry.preset or "-",
-			TextColor3 = COLORS.dim,
-			TextXAlignment = Enum.TextXAlignment.Left,
-			TextTruncate = Enum.TextTruncate.AtEnd,
-			Font = Enum.Font.Gotham,
-			TextSize = 11,
-		}, row)
-
-		-- Rows are rebuilt often, so their connections die with them.
-		pick.MouseButton1Click:Connect(function()
-			selected = not isSelected and entry.name or nil
-			refresh()
-		end)
-		box.FocusLost:Connect(function()
-			if box.Text == entry.value then
-				return
-			end
-
-			local ok, message = applyFlag(entry.name, box.Text)
-			status = message
-			notify(message, ok and "good" or "bad")
-			refresh()
-		end)
-	end
-
-	function refresh()
-		for _, child in ipairs(list:GetChildren()) do
-			if child:IsA("GuiObject") then
-				child:Destroy()
-			end
-		end
-
-		local entries = {}
-		local modified = 0
-		for name, applied in pairs(appliedFlags) do
-			modified += 1
-			table.insert(entries, { name = name, value = tostring(applied.value), applied = true, preset = presetOf[name] })
-		end
-
-		-- Preset flags that are not touched yet, shown dim with their current value.
-		if showPresets then
-			for _, preset in ipairs(FLAG_PRESETS) do
-				for _, flag in ipairs(preset.flags) do
-					local touched = false
-					for _, name in ipairs(variants(flag[1])) do
-						touched = touched or appliedFlags[name] ~= nil
-					end
-
-					if not touched then
-						table.insert(entries, { name = flag[1], value = readFlag(flag[1]) or "?", applied = false, preset = preset.title })
-					end
-				end
-			end
-		end
-
-		table.sort(entries, function(left, right)
-			return left.name < right.name
-		end)
-
-		local query = filter:lower()
-		local shown = 0
-		for _, entry in ipairs(entries) do
-			if query == "" or entry.name:lower():find(query, 1, true) or entry.value:lower():find(query, 1, true) then
-				shown += 1
-				addRow(shown, entry)
-			end
-		end
-
-		if shown == 0 then
-			newInstance("TextLabel", {
-				Size = UDim2.new(1, 0, 0, 44),
-				BackgroundTransparency = 1,
-				Text = query ~= "" and "No flags match" or "No flags yet. Add New or Import JSON.",
-				TextColor3 = COLORS.dim,
-				Font = Enum.Font.Gotham,
-				TextSize = 12,
-			}, list)
-		end
-
-		footer.Text = string.format("%d shown  •  %d modified  •  %s", shown, modified, status)
-		refreshSearch()
-	end
-
-	-- Toolbar buttons.
-	makeButton(toolbar, "Add New", 74, 1, function()
-		showDialog(not addDialog.Visible and "add" or nil)
-	end, true)
-	makeButton(toolbar, "Import JSON", 92, 2, function()
-		showDialog(not importDialog.Visible and "import" or nil)
-	end)
-	makeButton(toolbar, "Export JSON", 92, 3, function()
-		local names = {}
-		for name in pairs(appliedFlags) do
-			table.insert(names, name)
-		end
-		table.sort(names)
-
-		if #names == 0 then
-			status = "Nothing to export"
-			notify(status, "bad")
-			refresh()
-			return
-		end
-
-		local lines = {}
-		for index, name in ipairs(names) do
-			lines[index] = string.format("\t%s: %s", httpService:JSONEncode(name), httpService:JSONEncode(tostring(appliedFlags[name].value)))
-		end
-
-		local json = "{\n" .. table.concat(lines, ",\n") .. "\n}"
-		local copied = setclipboard and pcall(setclipboard, json)
-		local saved = false
-		if writefile then
-			if makefolder and isfolder and not isfolder("CompLarper") then
-				pcall(makefolder, "CompLarper")
-			end
-
-			saved = pcall(writefile, "CompLarper/FastFlags.json", json)
-		end
-
-		status = string.format("Exported %d flags%s%s", #names, copied and ", copied" or "", saved and ", saved to CompLarper/FastFlags.json" or "")
-		notify(status, "good")
-		refresh()
-	end)
-	makeButton(toolbar, "Delete Selected", 108, 4, function()
-		if not selected or not appliedFlags[selected] then
-			notify(selected and "That flag is not modified" or "Select a flag first", "bad")
-			return
-		end
-
-		local name = selected
-		local restored = resetFlag(name)
-		selected = nil
-		status = restored and ("Reset " .. name) or ("Removed " .. name .. ", no original to restore")
-		notify(status, restored and "good" or "dim")
-		refresh()
-	end)
-
-	local resetArmed = false
-	local resetButton
-	resetButton = makeButton(toolbar, "Reset All", 80, 5, function()
-		-- Two clicks so a stray tap cannot wipe every flag.
-		if not resetArmed then
-			resetArmed = true
-			resetButton.Text = "Sure?"
-			task.delay(2, function()
-				resetArmed = false
-				if resetButton.Parent then
-					resetButton.Text = "Reset All"
-				end
-			end)
-			return
-		end
-
-		resetArmed = false
-		resetButton.Text = "Reset All"
-		local names = {}
-		for name in pairs(appliedFlags) do
-			table.insert(names, name)
-		end
-
-		for _, name in ipairs(names) do
-			resetFlag(name)
-		end
-
-		selected = nil
-		status = "Reset " .. #names .. " flags"
-		notify(status, "good")
-		refresh()
-	end)
-
-	local presetButton
-	presetButton = makeButton(toolbar, "Presets: Off", 100, 6, function()
-		showPresets = not showPresets
-		presetButton.Text = showPresets and "Presets: On" or "Presets: Off"
-		refresh()
-	end)
-
-	-- Add New dialog.
-	makeButton(addButtons, "Add", 70, 1, function()
-		local ok, message = applyFlag(nameBox.Text, valueBox.Text)
-		status = message
-		notify(message, ok and "good" or "bad")
-		if ok then
-			nameBox.Text, valueBox.Text = "", ""
-			showDialog(nil)
-		end
-
-		refresh()
-	end, true)
-	makeButton(addButtons, "Cancel", 70, 2, function()
-		showDialog(nil)
-	end)
-
-	-- Import JSON dialog.
-	makeButton(importButtons, "Import", 70, 1, function()
-		local ok, data = pcall(function()
-			return httpService:JSONDecode(importBox.Text)
-		end)
-
-		if not ok or type(data) ~= "table" then
-			status = "That is not valid JSON"
-			notify(status, "bad")
-			refresh()
-			return
-		end
-
-		local total, done = 0, 0
-		for name, value in pairs(data) do
-			total += 1
-			local text = type(value) == "boolean" and (value and "True" or "False") or tostring(value)
-			if applyFlag(tostring(name), text) then
-				done += 1
-			end
-		end
-
-		status = string.format("Imported %d of %d flags", done, total)
-		notify(status, done > 0 and "good" or "bad")
-		if done > 0 then
-			importBox.Text = ""
-			showDialog(nil)
-		end
-
-		refresh()
-	end, true)
-	makeButton(importButtons, "Cancel", 70, 2, function()
-		showDialog(nil)
-	end)
-
-	-- Presets: one tap applies every flag in the group.
-	local presets = addSection(flagPage, "Presets")
-	for _, preset in ipairs(FLAG_PRESETS) do
-		addAction(presets, preset.title, preset.subtitle, "Apply", function()
-			local failed = 0
-			for _, flag in ipairs(preset.flags) do
-				if not applyFlag(flag[1], flag[2]) then
-					failed += 1
-				end
-			end
-
-			local total = #preset.flags
-			status = failed == 0 and (preset.title .. " applied")
-				or string.format("%s: %d/%d set, %d missing", preset.title, total - failed, total, failed)
-			notify(status, failed < total and "good" or "bad")
-			refresh()
-		end)
-	end
-
-	refresh()
-end
-end
-
----Build the Timing, Whitelist and FFlags pages.
+---Build the Timing and Whitelist pages.
 ---@param content Frame
 ---@param sidebar Frame
 local function buildSecondaryPages(content, sidebar)
@@ -6633,26 +5713,6 @@ local function buildSecondaryPages(content, sidebar)
 	end)
 	addTextCard(timingPage, "Timing", "Timing Logger", CompLarper.timingLogText)
 	addTextCard(timingPage, "Timing", "Animation Timings", CompLarper.timingText)
-
-	-- VFX.
-	local vfxPage = addPage("VFX", 4, content, sidebar)
-
-	local extra = addSection(vfxPage, "Extra VFX")
-	addSwitch(extra, "Hit Cracks", "Cracks spread over the ground under someone you hit", "fxCracks")
-	addSwitch(extra, "Hit Flash", "White pulse when you land a hit, red when you get hit", "fxFlash")
-	addSwitch(extra, "Combo Numbers", "A floating hit count over the target", "fxCombo")
-	addSwitch(extra, "Afterimages", "Fading copies of you left behind when you dash", "fxAfterimage")
-	addSwitch(extra, "Dash Pop", "A ring at your feet when you dash", "fxDashPop")
-	addSwitch(extra, "Landing Dust", "A ring of dust when you land from a fall", "fxDust")
-	addSwitch(extra, "Speed Lines", "Streaks at the screen edge while you dash", "fxSpeedLines")
-	addSwitch(extra, "Block Bubble", "A shield bubble when you block, bigger on a timed block", "fxBlock")
-	addSwitch(extra, "Attack Outline", "A pulsing outline on someone while they attack you", "fxOutline")
-	addSwitch(extra, "Warning Ring", "Rings close in on your feet when an uppercut or consec starts", "fxWarnRing")
-	addCycle(extra, "Ambient", "Weather around you", "fxAmbient", { "Off", "Petals", "Embers", "Snow" })
-
-	local emotes = addSection(vfxPage, "Emote VFX")
-	addSwitch(emotes, "Emote VFX", "Effects around you while you emote", "fxEmote")
-	addCycle(emotes, "Emote Style", "Random picks a new one every emote", "fxEmoteStyle", { "Sparkles", "Rings", "Hearts", "Notes", "Fireflies", "Random" })
 
 	-- Whitelist.
 	local whitelistPage = addPage("Whitelist", 5, content, sidebar)
@@ -6696,26 +5756,6 @@ local function buildSecondaryPages(content, sidebar)
 		task.delay(0.3, refreshWhitelist)
 	end)
 
-	buildFlagPage(content, sidebar)
-end
-
----Keep the footer status and the player card chip current.
-function CompLarper.updateFooter()
-	if not UI.footerStatus or not window or not window.Visible then
-		return
-	end
-
-	local now = os.clock()
-	if now - (UI.footerAt or 0) < 0.5 then
-		return
-	end
-
-	UI.footerAt = now
-	local ping = math.floor(CompLarper.effectivePing() + 0.5)
-	local armed = Settings.autoBlock
-	UI.footerStatus.Text = string.format("● %s   %d ms", armed and "Armed" or "Idle", ping)
-	UI.footerStatus.TextColor3 = armed and COLORS.good or COLORS.dim
-	UI.profileChip.Text = armed and "Armed" or "Idle"
 end
 
 ---Build the island bar that shows while the menu is closed.
@@ -6904,8 +5944,8 @@ end
 
 ---Build the whole CompLarper window.
 function CompLarper.buildGui()
-	-- Deep purple look; the accent follows it.
-	Settings.uiTheme = "Midnight"
+	-- The look is pink, so the accent follows it.
+	Settings.uiTheme = "Blossom"
 	setThemeColors(Settings.uiTheme)
 
 	gui = newInstance("ScreenGui", {
@@ -6922,8 +5962,7 @@ function CompLarper.buildGui()
 	local viewport = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize or Vector2.new(1280, 720)
 	local width = math.clamp(viewport.X - 24, 320, 860)
 	local height = math.clamp(viewport.Y - 60, 260, 560)
-	local sideWidth = width >= 560 and 150 or (width >= 480 and 128 or 96)
-	UI.columns = (width - sideWidth) >= 640 and 2 or 1
+	local sideWidth = width >= 560 and 140 or (width >= 480 and 118 or 84)
 
 	window = newInstance("Frame", {
 		Name = "Window",
@@ -6971,16 +6010,12 @@ function CompLarper.buildGui()
 		BackgroundTransparency = 1,
 		ZIndex = 0,
 	}, backdrop)
-	if Settings.uiTheme == "Blossom" then
-		CompLarper.buildScene(backdropFx)
-	else
-		CompLarper.buildNight(backdropFx)
-	end
+	CompLarper.buildScene(backdropFx)
 
 	-- A dark veil keeps the text readable over the bright sky.
 	UI.bgTint = newInstance("Frame", {
 		Size = UDim2.fromScale(1, 1),
-		BackgroundColor3 = Color3.fromRGB(6, 3, 16),
+		BackgroundColor3 = Color3.fromRGB(60, 24, 56),
 		BackgroundTransparency = 1 - Settings.bgDim,
 		BorderSizePixel = 0,
 		ZIndex = 0,
@@ -7130,150 +6165,31 @@ function CompLarper.buildGui()
 		end
 	end)
 
-	-- Left navigation like a desktop app: a column of tabs with the player card under it.
+	-- Pill shaped tabs along the top, scrollable on small screens.
 	local searchWidth = width >= 480 and 170 or 118
-	local sideBg = newInstance("Frame", {
-		Position = UDim2.fromOffset(0, 39),
-		Size = UDim2.fromOffset(sideWidth + 20, 0),
-		BackgroundColor3 = COLORS.side,
-		BackgroundTransparency = 0.3,
-		BorderSizePixel = 0,
-	}, window)
-	sideBg.Size = UDim2.new(0, sideWidth + 20, 1, -65)
-	themeBind(newInstance("Frame", {
-		AnchorPoint = Vector2.new(1, 0),
-		Position = UDim2.fromScale(1, 0),
-		Size = UDim2.new(0, 1, 1, 0),
-		BackgroundTransparency = 0.55,
-		BorderSizePixel = 0,
-	}, sideBg), "BackgroundColor3", "accentDark")
-
 	local sidebar = newInstance("ScrollingFrame", {
-		Position = UDim2.fromOffset(10, 46),
-		Size = UDim2.new(0, sideWidth, 1, -(46 + 26 + 64)),
+		Position = UDim2.fromOffset(10, 44),
+		Size = UDim2.new(1, -(searchWidth + 28), 0, 32),
 		BackgroundTransparency = 1,
 		BorderSizePixel = 0,
 		ScrollBarThickness = 0,
-		AutomaticCanvasSize = Enum.AutomaticSize.Y,
+		AutomaticCanvasSize = Enum.AutomaticSize.X,
 		CanvasSize = UDim2.new(),
+		ScrollingDirection = Enum.ScrollingDirection.X,
 	}, window)
 	sidebarFrame = sidebar
-	newInstance("UIListLayout", { Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder }, sidebar)
-	newInstance("TextLabel", {
-		LayoutOrder = -1,
-		Size = UDim2.new(1, 0, 0, 22),
-		BackgroundTransparency = 1,
-		Text = "  MENU",
-		TextColor3 = COLORS.dim,
-		TextXAlignment = Enum.TextXAlignment.Left,
-		Font = Enum.Font.GothamBold,
-		TextSize = 10,
+	newInstance("UIListLayout", {
+		FillDirection = Enum.FillDirection.Horizontal,
+		Padding = UDim.new(0, 6),
+		SortOrder = Enum.SortOrder.LayoutOrder,
+		VerticalAlignment = Enum.VerticalAlignment.Center,
 	}, sidebar)
-
-	-- Player card at the bottom of the navigation.
-	local profile = newInstance("Frame", {
-		AnchorPoint = Vector2.new(0, 1),
-		Position = UDim2.new(0, 10, 1, -32),
-		Size = UDim2.fromOffset(sideWidth, 50),
-		BackgroundColor3 = COLORS.frost,
-		BackgroundTransparency = 0.3,
-		BorderSizePixel = 0,
-	}, window)
-	corner(profile, 10)
-	CompLarper.frost(profile)
-	table.insert(glass, profile)
-	local avatar = newInstance("TextLabel", {
-		Position = UDim2.fromOffset(9, 9),
-		Size = UDim2.fromOffset(32, 32),
-		Text = string.upper(string.sub(localPlayer.DisplayName, 1, 2)),
-		TextColor3 = COLORS.text,
-		Font = Enum.Font.GothamBold,
-		TextSize = 12,
-	}, profile)
-	themeBind(avatar, "BackgroundColor3", "accentDark")
-	corner(avatar, 16)
-	newInstance("TextLabel", {
-		Position = UDim2.fromOffset(48, 8),
-		Size = UDim2.new(1, -54, 0, 16),
-		BackgroundTransparency = 1,
-		Text = localPlayer.DisplayName,
-		TextColor3 = COLORS.text,
-		TextXAlignment = Enum.TextXAlignment.Left,
-		TextTruncate = Enum.TextTruncate.AtEnd,
-		Font = Enum.Font.GothamBold,
-		TextSize = 12,
-	}, profile)
-	UI.profileChip = themeBind(newInstance("TextLabel", {
-		Position = UDim2.fromOffset(48, 26),
-		Size = UDim2.new(1, -54, 0, 14),
-		BackgroundTransparency = 1,
-		Text = "",
-		TextXAlignment = Enum.TextXAlignment.Left,
-		Font = Enum.Font.Gotham,
-		TextSize = 10,
-	}, profile), "TextColor3")
-
-	-- Footer: version on the left, live status on the right.
-	newInstance("Frame", {
-		AnchorPoint = Vector2.new(0, 1),
-		Position = UDim2.new(0, 12, 1, -26),
-		Size = UDim2.new(1, -24, 0, 1),
-		BackgroundColor3 = COLORS.accentDark,
-		BackgroundTransparency = 0.7,
-		BorderSizePixel = 0,
-	}, window)
-	newInstance("TextLabel", {
-		AnchorPoint = Vector2.new(0, 1),
-		Position = UDim2.new(0, 16, 1, 0),
-		Size = UDim2.new(0.5, 0, 0, 26),
-		BackgroundTransparency = 1,
-		Text = "Comp Larper  v1.0",
-		TextColor3 = COLORS.dim,
-		TextXAlignment = Enum.TextXAlignment.Left,
-		Font = Enum.Font.Gotham,
-		TextSize = 10,
-	}, window)
-	UI.footerStatus = newInstance("TextLabel", {
-		AnchorPoint = Vector2.new(1, 1),
-		Position = UDim2.new(1, -28, 1, 0),
-		Size = UDim2.new(0.5, 0, 0, 26),
-		BackgroundTransparency = 1,
-		Text = "",
-		TextColor3 = COLORS.good,
-		TextXAlignment = Enum.TextXAlignment.Right,
-		Font = Enum.Font.GothamBold,
-		TextSize = 10,
-	}, window)
-
-	-- Big page heading with a one line description; the search sits on the right.
-	local headingWidth = -(sideWidth + 28 + searchWidth + 24)
-	UI.pageTitle = newInstance("TextLabel", {
-		Position = UDim2.fromOffset(sideWidth + 28, 42),
-		Size = UDim2.new(1, headingWidth, 0, 26),
-		BackgroundTransparency = 1,
-		Text = "",
-		TextColor3 = COLORS.text,
-		TextXAlignment = Enum.TextXAlignment.Left,
-		TextTruncate = Enum.TextTruncate.AtEnd,
-		Font = Enum.Font.GothamBold,
-		TextSize = 20,
-	}, window)
-	UI.pageSub = newInstance("TextLabel", {
-		Position = UDim2.fromOffset(sideWidth + 28, 68),
-		Size = UDim2.new(1, headingWidth, 0, 16),
-		BackgroundTransparency = 1,
-		Text = "",
-		TextColor3 = COLORS.dim,
-		TextXAlignment = Enum.TextXAlignment.Left,
-		TextTruncate = Enum.TextTruncate.AtEnd,
-		Font = Enum.Font.Gotham,
-		TextSize = 11,
-	}, window)
+	newInstance("UIPadding", { PaddingTop = UDim.new(0, 2), PaddingLeft = UDim.new(0, 2) }, sidebar)
 
 	-- Search bar above the pages.
 	local searchFrame = newInstance("Frame", {
 		AnchorPoint = Vector2.new(1, 0),
-		Position = UDim2.new(1, -14, 0, 48),
+		Position = UDim2.new(1, -10, 0, 46),
 		Size = UDim2.fromOffset(searchWidth, 28),
 		BackgroundColor3 = COLORS.frost,
 		BackgroundTransparency = 0.5,
@@ -7315,8 +6231,8 @@ function CompLarper.buildGui()
 	end)
 
 	local content = newInstance("Frame", {
-		Position = UDim2.fromOffset(sideWidth + 24, 96),
-		Size = UDim2.new(1, -(sideWidth + 38), 1, -(96 + 32)),
+		Position = UDim2.fromOffset(10, 84),
+		Size = UDim2.new(1, -20, 1, -92),
 		BackgroundTransparency = 1,
 		ClipsDescendants = true,
 	}, window)
@@ -7336,8 +6252,9 @@ function CompLarper.buildGui()
 	local block = addSection(combat, "Auto Block")
 	addSwitch(block, "Auto Block", "Hold F when an attack starts", "autoBlock")
 	addKeybind(block, "Toggle Key", "Backspace clears it", "keyAutoBlock")
-	addSwitch(block, "Strict Detection", "Only block M1s and blockable moves aimed at you, never their hit reactions while you attack", "strictBlock")
 	addSwitch(block, "Lock Target", "Turn at the attacker while blocking, off leaves your aim alone", "blockFace")
+	addSwitch(block, "Aim Check", "Only block moves whose attacker is pointing at you", "blockAim")
+	addSlider(block, "Aim Tolerance", "Smallest cone around where they face that still counts, wider up close", "blockAimAngle", 20, 80, 5, "°")
 	addSlider(block, "Auto Block Rate", "100% blocks everything on time, lower misses more", "blockRate", 0, 100, 5, "%")
 	addSwitch(block, "Predict Approach", "Count enemies dashing in as in range before they arrive", "blockPredict")
 	addSlider(block, "Approach Time", "How far ahead to look when predicting the approach", "blockApproach", 0.1, 0.5, 0.05, "s")
@@ -7427,8 +6344,6 @@ function CompLarper.buildGui()
 	addSwitch(survival, "Wakeup Block", "Hold block as you get up from a knockdown with an enemy close", "wakeupBlock")
 	addSlider(survival, "Wakeup Hold", "How long that block is held", "wakeupTime", 0.2, 1, 0.05, "s")
 	addSwitch(survival, "Re-block After Punish", "Block again once your punish M1 ends", "punishReblock")
-	addSlider(survival, "Recover Time", "Wait after the punish M1 before blocking again", "catchRecover", 0.1, 0.6, 0.01, "s")
-	addSlider(survival, "Re-block Hold", "How long that block is held", "catchReblockTime", 0.2, 1, 0.05, "s")
 	addSwitch(survival, "Escape Dash", "Dash out when you get hit again right after a hit", "escapeDash")
 	addSlider(survival, "Escape After", "Hits in a row before it dashes", "escapeHits", 2, 4, 1, "")
 	addSwitch(survival, "Danger Alert", "Flash a warning when an uppercut or consec starts at you", "dangerAlert")
@@ -7451,11 +6366,22 @@ function CompLarper.buildGui()
 	addKeybind(side, "Toggle Key", "Backspace clears it", "keySideDashM1")
 	addSwitch(side, "Lock Target", "Turn at them for catch, punish and shove M1s, off leaves your aim alone", "catchFace")
 	addSwitch(side, "Face Before Catch", "Turn at them just before the M1 so it is already aimed", "catchPreFace")
+	addSwitch(side, "Retry On Whiff", "One more M1 while they are still dashing in reach", "catchRetry")
 	addSwitch(side, "Skip Blocking Targets", "Do not M1 into someone who is already blocking", "catchSkipBlock")
 	addInfo(side, "Tuned Catch Lead", function()
 		local tune = CompLarper.tune
 		return string.format("+%d ms  (%d hit, %d whiff)", math.floor(tune.catchBonus * 1000 + 0.5), tune.catchHits, tune.catchWhiffs)
 	end)
+	addSwitch(side, "Yield To Block", "Skip the catch M1 when they are already swinging at you", "catchYield")
+	addSwitch(side, "Re-block After Catch", "Put block back up after the catch M1 for them coming back", "catchReblock")
+	addSlider(side, "Recover Time", "Wait after the catch M1 before blocking again", "catchRecover", 0.1, 0.6, 0.01, "s")
+	addSlider(side, "Re-block Hold", "How long that block is held", "catchReblockTime", 0.2, 1, 0.05, "s")
+	addSwitch(side, "Close Mode", "Side dashes that start inside the close range get the close delay", "catchCloseMode")
+	addSlider(side, "Close Range", "Close mode covers dashes starting this near or nearer", "catchCloseRange", 0, 40, 1, " studs")
+	addSlider(side, "Close Delay", "Wait into the dash before the M1, 0 is instant", "catchCloseDelay", 0, 0.55, 0.01, "s")
+	addSwitch(side, "Far Mode", "Dashes that start past the close range, up to the far range, get the far delay", "catchFarMode")
+	addSlider(side, "Far Range", "Far mode covers dashes starting this near or nearer", "catchFarRange", 0, 40, 1, " studs")
+	addSlider(side, "Far Delay", "Wait into the dash before the M1, 0 is instant", "catchFarDelay", 0, 0.5, 0.01, "s")
 	addSlider(side, "Auto M1 Catch Rate", "100% catches every side dash on time, lower misses more", "catchRate", 0, 100, 5, "%")
 	addSwitch(side, "Predict And Block", "Block side dashes that will reach you", "dashPredict")
 	addSwitch(side, "Visualizer", "Rings and timing line", "catchVisual")
@@ -7463,6 +6389,30 @@ function CompLarper.buildGui()
 	local boost = addSection(dashPage, "Side Dash Boost")
 	addSwitch(boost, "Boost", "Longer side dash", "sideBoost")
 	addKeybind(boost, "Toggle Key", "Backspace clears it", "keySideBoost")
+
+	local pattern = addSection(dashPage, "Draw Pattern")
+	addSwitch(pattern, "Draw Pattern", "Dash along a path you drew, steering with the camera", "drawPattern")
+	addKeybind(pattern, "Run Key", "Press to run the pattern, press again to cancel", "keyDrawPattern")
+	addAction(pattern, "Pattern Editor", "Draw, save and pick your dash patterns", "Open", CompLarper.openDrawPad)
+	addAction(pattern, "Run Pattern", "Run the active pattern at the nearest enemy", "Run", CompLarper.startPattern)
+	addAction(pattern, "Learn My Uppercut", "Then uppercut yourself once so it is recognised", "Learn", function()
+		learned.uppercut = {}
+		learning = "uppercut"
+		notify("Learning uppercut: use your uppercut now, not an M1")
+	end)
+	addSwitch(pattern, "Tech On Uppercut", "Press Q and run the pattern when you uppercut", "drawOnUppercut")
+	addSwitch(pattern, "Auto Tech Delay", "Times the tech to the moment your uppercut lands, and learns it from every hit", "drawAutoDelay")
+	addSlider(pattern, "Extra Delay", "Added on top of the auto delay (or the whole delay with auto off)", "drawDelay", 0, 300, 10, " ms")
+	addInfo(pattern, "Learned Uppercut Hit", function()
+		return shared.CompLarperHit and string.format("%.0f ms", shared.CompLarperHit * 1000) or "not learned yet"
+	end)
+	addSwitch(pattern, "Fit To Dash", "Scale the pattern so it fills your dash range", "drawFit")
+	addSlider(pattern, "Turn Boost", "How hard the camera turns into each bend", "drawTurn", 0, 100, 5, "%")
+	addSlider(pattern, "Steer Ahead", "How far ahead along the path the camera aims", "drawSteer", 0, 100, 5, "%")
+	addInfo(pattern, "Active Pattern", function()
+		local draw = CompLarper.draw
+		return #draw.active > 0 and string.format("%s (%d points)", draw.activeName, #draw.active) or "none"
+	end)
 
 	local back = addSection(dashPage, "Backdash Cancel M1")
 	addSwitch(back, "Enabled", "Perfectly timed M1 when someone backdash cancels", "bdcCatch")
@@ -7525,612 +6475,983 @@ function CompLarper.buildGui()
 	end
 end
 
--- VFX helpers.
----Make a burst part.
----@param size Vector3
----@param cframe CFrame
----@param color Color3
----@param shape Enum.PartType
----@return Part
-function CompLarper.fxPart(size, cframe, color, shape)
-	local part = newInstance("Part", {
-		Anchored = true,
-		CanCollide = false,
-		CanQuery = false,
-		CanTouch = false,
-		CastShadow = false,
-		Massless = true,
-		Material = Enum.Material.Neon,
-		Shape = shape,
-		Size = size,
-		CFrame = cframe,
-		Color = color,
-		Transparency = 0.1,
-	}, CompLarper.vfxFolder())
-	return part
-end
-
----A flash with shards flying out.
----@param position Vector3
----@param scale number
-function CompLarper.fxShards(position, scale)
-	local color = CompLarper.fxColor()
-	local fade = TweenInfo.new(0.28, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
-
-	local flash = CompLarper.fxPart(Vector3.one * 1.5 * scale, CFrame.new(position), color, Enum.PartType.Ball)
-	tweenService:Create(flash, fade, { Size = Vector3.one * 8 * scale, Transparency = 1 }):Play()
-	task.delay(0.3, flash.Destroy, flash)
-
-	for _ = 1, 8 do
-		local direction = Vector3.new(math.random() - 0.5, math.random() * 0.8 - 0.1, math.random() - 0.5)
-		if direction.Magnitude < 0.1 then
-			direction = Vector3.yAxis
-		end
-
-		direction = direction.Unit
-		local start = CFrame.lookAt(position, position + direction)
-		local shard = CompLarper.fxPart(Vector3.new(0.18, 0.18, 1.4) * scale, start, color, Enum.PartType.Block)
-		local travel = (4 + math.random() * 4) * scale
-		tweenService:Create(shard, fade, { CFrame = start + direction * travel, Transparency = 1 }):Play()
-		task.delay(0.3, shard.Destroy, shard)
-	end
-end
-
----Pick the effect colour.
----@return Color3
-function CompLarper.fxColor()
-	return COLORS.accent
-end
-
----Flat rings that rush outward.
----@param position Vector3
----@param scale number
-function CompLarper.fxShockwave(position, scale)
-	local color = CompLarper.fxColor()
-	for index = 1, 2 do
-		local ring = CompLarper.fxPart(Vector3.new(0.25, 1, 1), CFrame.new(position) * CFrame.Angles(0, 0, math.rad(90)), color, Enum.PartType.Cylinder)
-		local info = TweenInfo.new(0.3 + index * 0.08, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
-		task.delay((index - 1) * 0.05, function()
-			if ring.Parent then
-				tweenService:Create(ring, info, { Size = Vector3.new(0.1, 13 * scale * index, 13 * scale * index), Transparency = 1 }):Play()
-			end
-		end)
-		task.delay(0.55, ring.Destroy, ring)
-	end
-end
-
----A white hot core under every burst so it reads as a hit.
----@param position Vector3
----@param scale number
-function CompLarper.fxCore(position, scale)
-	local core = CompLarper.fxPart(Vector3.one * 2.4 * scale, CFrame.new(position), Color3.new(1, 1, 1), Enum.PartType.Ball)
-	core.Transparency = 0
-	tweenService:Create(core, TweenInfo.new(0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
-		Size = Vector3.one * 0.3,
-		Transparency = 1,
-	}):Play()
-	task.delay(0.2, core.Destroy, core)
-end
-
--- Extra VFX state.
-CompLarper.fx = {
-	folder = nil,
-	screen = nil,
-	combo = 0,
-	comboAt = 0,
-	blocking = false,
-	blockAt = 0,
-	checkAt = 0,
-	wasAir = false,
-	fallSpeed = 0,
-	lastHealth = nil,
-	emoting = false,
-	emoteStyle = "Sparkles",
-	emoteAt = 0,
-	emoteStartedAt = 0,
-	alive = 0,
-	petalAt = 0,
-	lineAt = 0,
-	outlines = {},
+-- Draw pattern: the pattern the player drew, the saved list and the run that is in progress.
+CompLarper.draw = {
+	points = {},
+	strokes = {},
+	bars = {},
+	saved = {},
+	active = {},
+	activeName = "",
+	selected = nil,
+	reach = shared.CompLarperReach or 36,
+	measured = shared.CompLarperReach ~= nil,
+	enemyDist = 6,
+	run = nil,
 }
 
----The folder every custom effect part lives in.
----@return Folder
-function CompLarper.vfxFolder()
-	local fx = CompLarper.fx
-	if not (fx.folder and fx.folder.Parent) then
-		fx.folder = newInstance("Folder", { Name = "FxVfx" }, workspace.CurrentCamera or workspace)
-	end
+local PATTERN_FILE = "CompLarper/patterns.json"
+local PAD_SIZE = 320
+local PAD_RADIUS = 140
 
-	return fx.folder
-end
-
----The screen layer for flashes and speed lines.
----@return ScreenGui
-function CompLarper.fxScreen()
-	local fx = CompLarper.fx
-	if not (fx.screen and fx.screen.Parent) then
-		fx.screen = newInstance("ScreenGui", {
-			Name = "FxScreen",
-			IgnoreGuiInset = true,
-			ResetOnSpawn = false,
-			DisplayOrder = -5,
-			ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
-		})
-		fx.screen.Parent = (gethui and gethui()) or coreGuiService
-	end
-
-	return fx.screen
-end
-
----Ground height under a position, ignoring characters and effects.
----@param position Vector3
----@param extra Instance?
----@return number
-function CompLarper.fxGround(position, extra)
-	local character = getMe()
-	local params = RaycastParams.new()
-	params.FilterType = Enum.RaycastFilterType.Exclude
-	params.FilterDescendantsInstances = { CompLarper.vfxFolder(), character, extra }
-	local hit = workspace:Raycast(position, Vector3.new(0, -30, 0), params)
-	return hit and hit.Position.Y + 0.06 or position.Y - 3
-end
-
----Fade the whole screen with a colour for a moment.
----@param color Color3
----@param strength number
-function CompLarper.fxPulse(color, strength)
-	local frame = newInstance("Frame", {
-		Size = UDim2.fromScale(1, 1),
-		BackgroundColor3 = color,
-		BackgroundTransparency = 1 - strength,
-		BorderSizePixel = 0,
-	}, CompLarper.fxScreen())
-	tweenService:Create(frame, TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { BackgroundTransparency = 1 }):Play()
-	task.delay(0.22, frame.Destroy, frame)
-end
-
----A word or symbol that floats up from a point.
----@param position Vector3
----@param text string
----@param color Color3
----@param size number
----@param rise number
----@param life number
-function CompLarper.fxPopup(position, text, color, size, rise, life)
-	local part = newInstance("Part", {
-		Anchored = true,
-		CanCollide = false,
-		CanQuery = false,
-		CanTouch = false,
-		Transparency = 1,
-		Size = Vector3.one * 0.2,
-		CFrame = CFrame.new(position),
-	}, CompLarper.vfxFolder())
-	local board = newInstance("BillboardGui", { Adornee = part, AlwaysOnTop = true, Size = UDim2.fromOffset(90, 50), LightInfluence = 0 }, part)
-	local label = newInstance("TextLabel", {
-		Size = UDim2.fromScale(1, 1),
-		BackgroundTransparency = 1,
-		Text = text,
-		TextColor3 = color,
-		TextStrokeTransparency = 0.3,
-		Font = Enum.Font.GothamBlack,
-		TextSize = size,
-	}, board)
-
-	local info = TweenInfo.new(life, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
-	tweenService:Create(part, info, { CFrame = CFrame.new(position + Vector3.new(0, rise, 0)) }):Play()
-	tweenService:Create(label, info, { TextTransparency = 1, TextStrokeTransparency = 1 }):Play()
-	task.delay(life + 0.05, part.Destroy, part)
-end
-
----Cracks that spread over the ground and fade.
----@param position Vector3
----@param character Instance?
-function CompLarper.fxCracks(position, character)
-	local height = CompLarper.fxGround(position, character)
-	local color = CompLarper.fxColor()
-	local fade = TweenInfo.new(0.7, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
-	for index = 1, 7 do
-		local angle = index * (math.pi * 2 / 7) + math.random() * 0.5
-		local length = 4 + math.random() * 5
-		local cframe = CFrame.new(position.X, height, position.Z) * CFrame.Angles(0, angle, 0) * CFrame.new(0, 0, -length / 2)
-		local dark = CompLarper.fxPart(Vector3.new(0.35, 0.05, length), cframe, Color3.fromRGB(20, 20, 20), Enum.PartType.Block)
-		dark.Material = Enum.Material.SmoothPlastic
-		dark.Transparency = 0.05
-		local glow = CompLarper.fxPart(Vector3.new(0.12, 0.06, length), cframe * CFrame.new(0, 0.01, 0), color, Enum.PartType.Block)
-		task.delay(0.2, function()
-			if dark.Parent then
-				tweenService:Create(dark, fade, { Transparency = 1 }):Play()
-				tweenService:Create(glow, fade, { Transparency = 1 }):Play()
-			end
-		end)
-		task.delay(1, dark.Destroy, dark)
-		task.delay(1, glow.Destroy, glow)
-	end
-end
-
----Effects for a hit you landed on someone.
----@param position Vector3
----@param character Instance?
-function CompLarper.fxHit(position, character)
-	local fx = CompLarper.fx
-	local now = os.clock()
-	fx.combo = (now - fx.comboAt < 1.6) and fx.combo + 1 or 1
-	fx.comboAt = now
-
-	if Settings.fxFlash then
-		CompLarper.fxPulse(Color3.new(1, 1, 1), 0.16)
-	end
-
-	if Settings.fxCombo then
-		CompLarper.fxPopup(position + Vector3.new(0, 4, 0), fx.combo > 1 and ("x" .. fx.combo) or "HIT", CompLarper.fxColor(), math.min(20 + fx.combo * 2, 40), 3, 0.7)
-	end
-
-	if Settings.fxCracks then
-		CompLarper.fxCracks(position, character)
-	end
-end
-
----Ghost copies of your character that fade where you were.
-function CompLarper.fxAfterimage()
-	local character = getMe()
-	if not character then
+---Read the saved patterns from disk.
+function CompLarper.loadPatterns()
+	local draw = CompLarper.draw
+	draw.saved = {}
+	if not (isfile and readfile and isfile(PATTERN_FILE)) then
 		return
 	end
 
-	local color = CompLarper.fxColor()
-	local fade = TweenInfo.new(0.4, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
-	local made = 0
-	for _, part in ipairs(character:GetDescendants()) do
-		if made >= 18 then
+	local ok, data = pcall(function()
+		return httpService:JSONDecode(readfile(PATTERN_FILE))
+	end)
+	if ok and type(data) == "table" then
+		draw.saved = data
+	end
+
+	-- Bring back the pattern that was active last session.
+	for _, entry in ipairs(draw.saved) do
+		if entry.name == Settings.drawName then
+			draw.active = entry.points
+			draw.activeName = entry.name
+		end
+	end
+end
+
+---Write the saved patterns to disk.
+function CompLarper.writePatterns()
+	if not writefile then
+		return
+	end
+
+	pcall(makefolder, "CompLarper")
+	pcall(writefile, PATTERN_FILE, httpService:JSONEncode(CompLarper.draw.saved))
+end
+
+---Make a copy of a list of pattern points.
+---@param points table
+---@return table
+function CompLarper.copyPoints(points)
+	local copy = table.create(#points)
+	for index, point in ipairs(points) do
+		copy[index] = { x = point.x, y = point.y }
+	end
+
+	return copy
+end
+
+---Set the pattern that runs when the key is pressed.
+---@param points table
+---@param name string
+function CompLarper.usePattern(points, name)
+	local draw = CompLarper.draw
+	if #points < 2 then
+		notify("Draw a pattern first", "bad")
+		return
+	end
+
+	draw.active = CompLarper.copyPoints(points)
+	draw.activeName = name
+	Settings.drawName = name
+	notify("Pattern ready: " .. name, "good")
+end
+
+---Pad pixel position of a point in studs. The white dot is the center, up is toward the enemy.
+---@param x number
+---@param y number
+---@return Vector2
+function CompLarper.toPad(x, y)
+	local scale = PAD_RADIUS / CompLarper.draw.reach
+	return Vector2.new(PAD_SIZE / 2 + x * scale, PAD_SIZE / 2 - y * scale)
+end
+
+---Draw the segment that ends at point index on the pad.
+---@param index number
+function CompLarper.addSegment(index)
+	local draw = CompLarper.draw
+	local pad = UI.drawPad and UI.drawPad.pad
+	if not pad then
+		return
+	end
+
+	local from = index == 1 and Vector2.zero or Vector2.new(draw.points[index - 1].x, draw.points[index - 1].y)
+	local to = draw.points[index]
+	local a = CompLarper.toPad(from.X, from.Y)
+	local b = CompLarper.toPad(to.x, to.y)
+	local bar = CompLarper.addBar(pad, a.X, a.Y, b.X, b.Y, 3, COLORS.accent)
+	bar.ZIndex = 3
+	draw.bars[index] = bar
+end
+
+---Remove every pad segment after the first count points.
+---@param count number
+function CompLarper.truncatePattern(count)
+	local draw = CompLarper.draw
+	for index = #draw.points, count + 1, -1 do
+		draw.points[index] = nil
+		if draw.bars[index] then
+			draw.bars[index]:Destroy()
+			draw.bars[index] = nil
+		end
+	end
+end
+
+---Rebuild the grid, the dots and every segment for the current dash reach.
+function CompLarper.refreshPad()
+	local ui = UI.drawPad
+	if not ui then
+		return
+	end
+
+	local draw = CompLarper.draw
+	ui.grid:ClearAllChildren()
+	local steps = math.floor(draw.reach / 5)
+	for step = -steps, steps do
+		local offset = PAD_SIZE / 2 + step * 5 * (PAD_RADIUS / draw.reach)
+		for _, vertical in ipairs({ true, false }) do
+			newInstance("Frame", {
+				Position = vertical and UDim2.fromOffset(offset, 0) or UDim2.fromOffset(0, offset),
+				Size = vertical and UDim2.new(0, 1, 1, 0) or UDim2.new(1, 0, 0, 1),
+				BackgroundColor3 = Color3.new(1, 1, 1),
+				BackgroundTransparency = step == 0 and 0.85 or 0.94,
+				BorderSizePixel = 0,
+			}, ui.grid)
+		end
+	end
+
+	local enemy = CompLarper.toPad(0, draw.enemyDist)
+	ui.enemyDot.Position = UDim2.fromOffset(enemy.X, enemy.Y)
+
+	for index, bar in pairs(draw.bars) do
+		bar:Destroy()
+		draw.bars[index] = nil
+	end
+
+	for index in ipairs(draw.points) do
+		CompLarper.addSegment(index)
+	end
+
+	local source = draw.measured and "measured" or "estimated"
+	ui.hint.Text = string.format("press and drag on the pad to draw from the white dot. hold shift for a straight line\none dash reaches %.1f studs (%s)", draw.reach, source)
+end
+
+---Rebuild the saved list.
+function CompLarper.refreshSaved()
+	local ui = UI.drawPad
+	if not ui then
+		return
+	end
+
+	local draw = CompLarper.draw
+	for _, child in ipairs(ui.list:GetChildren()) do
+		if child:IsA("TextButton") then
+			child:Destroy()
+		end
+	end
+
+	for index, entry in ipairs(draw.saved) do
+		local selected = draw.selected == entry.name
+		local button = newInstance("TextButton", {
+			Size = UDim2.new(1, -4, 0, 26),
+			BackgroundColor3 = selected and COLORS.accentDark or COLORS.off,
+			BackgroundTransparency = selected and 0.2 or 0.5,
+			Text = (entry.name == draw.activeName and "• " or "") .. entry.name,
+			TextColor3 = COLORS.text,
+			Font = Enum.Font.GothamMedium,
+			TextSize = 12,
+			AutoButtonColor = false,
+			LayoutOrder = index,
+		}, ui.list)
+		corner(button, 6)
+		connect(button.MouseButton1Click, function()
+			draw.selected = entry.name
+			CompLarper.truncatePattern(0)
+			draw.strokes = {}
+			draw.points = CompLarper.copyPoints(entry.points)
+			ui.name.Text = entry.name
+			CompLarper.refreshPad()
+			CompLarper.refreshSaved()
+		end)
+	end
+end
+
+---Pointer position in screen pixels for a mouse or touch input.
+---@param input InputObject
+---@return Vector2
+local function pointerPosition(input)
+	if input.UserInputType == Enum.UserInputType.Touch then
+		return Vector2.new(input.Position.X, input.Position.Y) + game:GetService("GuiService"):GetGuiInset()
+	end
+
+	return userInputService:GetMouseLocation()
+end
+
+---Where the pen is after the pointer moved: the end of the line plus the pointer's movement, held inside the dash circle.
+---@param position Vector2
+---@return number, number
+local function penStuds(position)
+	local draw = CompLarper.draw
+	local scale = draw.reach / PAD_RADIUS
+	local x = draw.penX + (position.X - draw.penFrom.X) * scale
+	local y = draw.penY - (position.Y - draw.penFrom.Y) * scale
+	local length = math.sqrt(x * x + y * y)
+	if length > draw.reach then
+		x, y = x * draw.reach / length, y * draw.reach / length
+	end
+
+	return x, y
+end
+
+---Add a point to the pattern and draw its segment.
+---@param x number
+---@param y number
+function CompLarper.pushPoint(x, y)
+	local draw = CompLarper.draw
+	if #draw.points >= 240 then
+		return
+	end
+
+	table.insert(draw.points, { x = x, y = y })
+	CompLarper.addSegment(#draw.points)
+end
+
+---Follow a drag across the pad.
+---@param input InputObject
+function CompLarper.dragPattern(input)
+	local draw = CompLarper.draw
+	local x, y = penStuds(pointerPosition(input))
+
+	if userInputService:IsKeyDown(Enum.KeyCode.LeftShift) or userInputService:IsKeyDown(Enum.KeyCode.RightShift) then
+		-- Straight line: only the start of the stroke and the pointer count.
+		CompLarper.truncatePattern(draw.strokes[#draw.strokes] or 0)
+		CompLarper.pushPoint(x, y)
+		return
+	end
+
+	local last = draw.points[#draw.points]
+	local lastX, lastY = last and last.x or 0, last and last.y or 0
+	if math.sqrt((x - lastX) ^ 2 + (y - lastY) ^ 2) >= 1.2 then
+		CompLarper.pushPoint(x, y)
+	end
+end
+
+---Build the draw pattern window once.
+function CompLarper.buildDrawPad()
+	local draw = CompLarper.draw
+	local root = newInstance("Frame", {
+		Name = "DrawPattern",
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.5),
+		Size = UDim2.fromOffset(600, 428),
+		BackgroundColor3 = Color3.fromRGB(26, 14, 38),
+		BackgroundTransparency = 0.04,
+		BorderSizePixel = 0,
+		Active = true,
+		ZIndex = 20,
+		Visible = false,
+	}, gui)
+	corner(root, 14)
+	CompLarper.frost(root)
+	local ui = { root = root }
+	UI.drawPad = ui
+
+	themeBind(newInstance("TextLabel", {
+		Position = UDim2.fromOffset(18, 10),
+		Size = UDim2.fromOffset(300, 28),
+		BackgroundTransparency = 1,
+		Text = "DRAW PATTERN",
+		TextXAlignment = Enum.TextXAlignment.Left,
+		Font = Enum.Font.GothamBlack,
+		TextSize = 16,
+	}, root), "TextColor3")
+	themeBind(newInstance("Frame", {
+		Position = UDim2.fromOffset(16, 42),
+		Size = UDim2.new(1, -32, 0, 2),
+		BorderSizePixel = 0,
+	}, root), "BackgroundColor3")
+
+	local close = newInstance("TextButton", {
+		AnchorPoint = Vector2.new(1, 0),
+		Position = UDim2.new(1, -14, 0, 8),
+		Size = UDim2.fromOffset(30, 28),
+		BackgroundTransparency = 1,
+		Text = "X",
+		TextColor3 = COLORS.text,
+		Font = Enum.Font.GothamBold,
+		TextSize = 16,
+	}, root)
+	connect(close.MouseButton1Click, function()
+		root.Visible = false
+	end)
+
+	-- The pad: dash circle, 5 stud grid, the white start dot and the red enemy dot.
+	local pad = newInstance("Frame", {
+		Position = UDim2.fromOffset(16, 54),
+		Size = UDim2.fromOffset(PAD_SIZE, PAD_SIZE),
+		BackgroundColor3 = Color3.fromRGB(12, 7, 20),
+		BackgroundTransparency = 0.1,
+		BorderSizePixel = 0,
+		ClipsDescendants = true,
+		Active = true,
+	}, root)
+	corner(pad, 10)
+	outline(pad, 0.6)
+	ui.pad = pad
+	ui.grid = newInstance("Frame", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1 }, pad)
+
+	local circle = newInstance("Frame", {
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.5),
+		Size = UDim2.fromOffset(PAD_RADIUS * 2, PAD_RADIUS * 2),
+		BackgroundTransparency = 1,
+		ZIndex = 2,
+	}, pad)
+	corner(circle, PAD_RADIUS)
+	newInstance("UIStroke", { Color = Color3.new(1, 1, 1), Transparency = 0.7, Thickness = 1 }, circle)
+
+	newInstance("TextLabel", {
+		AnchorPoint = Vector2.new(1, 1),
+		Position = UDim2.new(1, -8, 1, -6),
+		Size = UDim2.fromOffset(120, 14),
+		BackgroundTransparency = 1,
+		Text = "grid = 5 studs",
+		TextColor3 = COLORS.dim,
+		TextXAlignment = Enum.TextXAlignment.Right,
+		Font = Enum.Font.Code,
+		TextSize = 11,
+	}, pad)
+
+	ui.enemyDot = newInstance("Frame", {
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Size = UDim2.fromOffset(12, 12),
+		BackgroundColor3 = Color3.fromRGB(255, 100, 112),
+		BorderSizePixel = 0,
+		ZIndex = 4,
+	}, pad)
+	corner(ui.enemyDot, 6)
+	local startDot = newInstance("Frame", {
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.5),
+		Size = UDim2.fromOffset(14, 14),
+		BackgroundColor3 = Color3.new(1, 1, 1),
+		BorderSizePixel = 0,
+		ZIndex = 4,
+	}, pad)
+	corner(startDot, 7)
+
+	-- Right panel.
+	local function makeButton(text, position, size, callback)
+		local button = newInstance("TextButton", {
+			Position = position,
+			Size = size,
+			BackgroundColor3 = COLORS.off,
+			BackgroundTransparency = 0.35,
+			Text = text,
+			TextColor3 = COLORS.text,
+			Font = Enum.Font.GothamMedium,
+			TextSize = 13,
+			AutoButtonColor = true,
+		}, root)
+		corner(button, 8)
+		outline(button, 0.7)
+		connect(button.MouseButton1Click, callback)
+		return button
+	end
+
+	newInstance("TextLabel", {
+		Position = UDim2.fromOffset(352, 54),
+		Size = UDim2.fromOffset(100, 16),
+		BackgroundTransparency = 1,
+		Text = "name",
+		TextColor3 = COLORS.dim,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		Font = Enum.Font.GothamMedium,
+		TextSize = 12,
+	}, root)
+	ui.name = newInstance("TextBox", {
+		Position = UDim2.fromOffset(352, 74),
+		Size = UDim2.fromOffset(232, 32),
+		BackgroundColor3 = COLORS.off,
+		BackgroundTransparency = 0.35,
+		Text = "unsaved",
+		TextColor3 = COLORS.text,
+		ClearTextOnFocus = false,
+		Font = Enum.Font.GothamMedium,
+		TextSize = 13,
+	}, root)
+	corner(ui.name, 8)
+	outline(ui.name, 0.7)
+
+	makeButton("use", UDim2.fromOffset(352, 114), UDim2.fromOffset(112, 32), function()
+		local name = draw.selected
+		if #draw.points > 0 then
+			name = ui.name.Text ~= "" and ui.name.Text or "unsaved"
+			CompLarper.usePattern(draw.points, name)
+		elseif name then
+			for _, entry in ipairs(draw.saved) do
+				if entry.name == name then
+					CompLarper.usePattern(entry.points, name)
+				end
+			end
+		else
+			notify("Draw a pattern first", "bad")
+		end
+
+		CompLarper.refreshSaved()
+	end)
+	makeButton("save", UDim2.fromOffset(472, 114), UDim2.fromOffset(112, 32), function()
+		if #draw.points < 2 then
+			notify("Draw a pattern first", "bad")
+			return
+		end
+
+		local name = ui.name.Text
+		if name == "" or name == "unsaved" then
+			name = "pattern " .. (#draw.saved + 1)
+			ui.name.Text = name
+		end
+
+		local entry = { name = name, points = CompLarper.copyPoints(draw.points) }
+		local replaced = false
+		for index, existing in ipairs(draw.saved) do
+			if existing.name == name then
+				draw.saved[index] = entry
+				replaced = true
+			end
+		end
+
+		if not replaced then
+			table.insert(draw.saved, entry)
+		end
+
+		draw.selected = name
+		CompLarper.writePatterns()
+		CompLarper.refreshSaved()
+		notify("Pattern saved", "good")
+	end)
+
+	makeButton("flip", UDim2.fromOffset(352, 154), UDim2.fromOffset(72, 30), function()
+		for _, point in ipairs(draw.points) do
+			point.x = -point.x
+		end
+
+		CompLarper.refreshPad()
+	end)
+	makeButton("undo", UDim2.fromOffset(432, 154), UDim2.fromOffset(72, 30), function()
+		local count = table.remove(draw.strokes)
+		if count then
+			CompLarper.truncatePattern(count)
+		end
+	end)
+	makeButton("clear", UDim2.fromOffset(512, 154), UDim2.fromOffset(72, 30), function()
+		CompLarper.truncatePattern(0)
+		draw.strokes = {}
+	end)
+
+	newInstance("TextLabel", {
+		Position = UDim2.fromOffset(352, 194),
+		Size = UDim2.fromOffset(100, 16),
+		BackgroundTransparency = 1,
+		Text = "saved",
+		TextColor3 = COLORS.dim,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		Font = Enum.Font.GothamMedium,
+		TextSize = 12,
+	}, root)
+	ui.list = newInstance("ScrollingFrame", {
+		Position = UDim2.fromOffset(352, 214),
+		Size = UDim2.fromOffset(232, 114),
+		BackgroundColor3 = Color3.fromRGB(12, 7, 20),
+		BackgroundTransparency = 0.3,
+		BorderSizePixel = 0,
+		ScrollBarThickness = 3,
+		CanvasSize = UDim2.new(),
+		AutomaticCanvasSize = Enum.AutomaticSize.Y,
+	}, root)
+	corner(ui.list, 8)
+	newInstance("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 3) }, ui.list)
+	newInstance("UIPadding", { PaddingTop = UDim.new(0, 4), PaddingLeft = UDim.new(0, 4) }, ui.list)
+
+	makeButton("delete selected", UDim2.fromOffset(352, 338), UDim2.fromOffset(232, 32), function()
+		for index, entry in ipairs(draw.saved) do
+			if entry.name == draw.selected then
+				table.remove(draw.saved, index)
+				break
+			end
+		end
+
+		draw.selected = nil
+		CompLarper.writePatterns()
+		CompLarper.refreshSaved()
+	end)
+
+	ui.hint = newInstance("TextLabel", {
+		Position = UDim2.fromOffset(18, 380),
+		Size = UDim2.fromOffset(566, 36),
+		BackgroundTransparency = 1,
+		Text = "",
+		TextColor3 = COLORS.dim,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextYAlignment = Enum.TextYAlignment.Top,
+		Font = Enum.Font.Code,
+		TextSize = 12,
+	}, root)
+
+	-- Drawing: press anywhere on the pad and drag; the pen starts at the end of your line,
+	-- the white dot for the first stroke, and moves the way your finger or mouse moves.
+	connect(pad.InputBegan, function(input)
+		local kind = input.UserInputType
+		if draw.drawing or (kind ~= Enum.UserInputType.MouseButton1 and kind ~= Enum.UserInputType.Touch) then
+			return
+		end
+
+		local last = draw.points[#draw.points]
+		draw.penX, draw.penY = last and last.x or 0, last and last.y or 0
+		draw.penFrom = pointerPosition(input)
+		draw.drawing = input
+		table.insert(draw.strokes, #draw.points)
+	end)
+	connect(userInputService.InputChanged, function(input)
+		local kind = input.UserInputType
+		if draw.drawing and (kind == Enum.UserInputType.MouseMovement or input == draw.drawing) then
+			CompLarper.dragPattern(input)
+		end
+	end)
+	connect(userInputService.InputEnded, function(input)
+		if draw.drawing and (input == draw.drawing or input.UserInputType == Enum.UserInputType.MouseButton1) then
+			draw.drawing = nil
+		end
+	end)
+end
+
+---Open the draw pattern window.
+function CompLarper.openDrawPad()
+	if not gui then
+		return
+	end
+
+	local draw = CompLarper.draw
+	if not UI.drawPad or not UI.drawPad.root.Parent then
+		CompLarper.buildDrawPad()
+	end
+
+	-- The red dot stays close to the white dot, like a real swing range.
+	draw.enemyDist = 3.5
+
+	UI.drawPad.root.Visible = true
+	CompLarper.refreshPad()
+	CompLarper.refreshSaved()
+end
+
+---Point at a distance along the running path.
+---@param run table
+---@param distance number
+---@return Vector3
+function CompLarper.pathPoint(run, distance)
+	local points, cumulative = run.points, run.cumulative
+	for index = run.segment, #points - 1 do
+		if distance <= cumulative[index + 1] then
+			local span = cumulative[index + 1] - cumulative[index]
+			local alpha = span > 0.001 and (distance - cumulative[index]) / span or 1
+			return points[index]:Lerp(points[index + 1], math.clamp(alpha, 0, 1))
+		end
+	end
+
+	return points[#points]
+end
+
+---End the running pattern.
+---@param reason string?
+function CompLarper.stopPattern(reason)
+	local draw = CompLarper.draw
+	if not draw.run then
+		return
+	end
+
+	local run = draw.run
+	draw.run = nil
+	pcall(runService.UnbindFromRenderStep, runService, "CompLarperPattern")
+	if reason then
+		log(string.format("pattern stopped: %s (worst miss %.1f studs)", reason, run.maxError or 0))
+	end
+end
+
+---Signed angle from one flat direction to another, positive turning left.
+---@param a Vector3
+---@param b Vector3
+---@return number
+function CompLarper.angleTo(a, b)
+	return math.atan2(a:Cross(b).Y, a:Dot(b))
+end
+
+---Resample a drawn path at an even spacing and smooth out the shake of the hand.
+---@param points Vector3[]
+---@param spacing number
+---@return Vector3[]
+function CompLarper.smoothPath(points, spacing)
+	local result = { points[1] }
+	local need = spacing
+	for index = 2, #points do
+		local a, b = points[index - 1], points[index]
+		local length = (b - a).Magnitude
+		local at = need
+		while at <= length do
+			table.insert(result, a:Lerp(b, at / length))
+			at += spacing
+		end
+
+		need = at - length
+	end
+
+	local last = points[#points]
+	if (result[#result] - last).Magnitude > 0.5 then
+		table.insert(result, last)
+	else
+		result[#result] = last
+	end
+
+	-- Two light passes keep the shape but take out the kinks.
+	for _ = 1, 2 do
+		local copy = table.clone(result)
+		for index = 2, #result - 1 do
+			result[index] = (copy[index - 1] + copy[index] * 2 + copy[index + 1]) / 4
+		end
+	end
+
+	return result
+end
+
+---Steer the camera along the pattern and dash forward until it is done.
+---@param delta number
+function CompLarper.updatePattern(delta)
+	local draw = CompLarper.draw
+	local run = draw.run
+	if not run then
+		return
+	end
+
+	local _, myRoot, humanoid = getMe()
+	local camera = workspace.CurrentCamera
+	local now = os.clock()
+	if not (myRoot and humanoid and camera) or humanoid.Health <= 0 then
+		CompLarper.stopPattern("lost character")
+		return
+	end
+
+	if now - run.startedAt > 3.5 then
+		CompLarper.stopPattern("timeout")
+		return
+	end
+
+	local flat = Vector3.new(1, 0, 1)
+	local position = myRoot.Position * flat
+	local velocity = myRoot.AssemblyLinearVelocity * flat
+	local speed = velocity.Magnitude
+
+	-- Steer from where we will be when the camera turn lands, not where we are.
+	local predicted = position + velocity * (getLead() * 0.5 + 0.016)
+	local points, cumulative = run.points, run.cumulative
+	local count = #points
+
+	-- Progress along the path: the closest point within a window ahead, never going back.
+	local window = run.progress + 14 + speed * 0.1
+	local bestDistance, bestSegment, bestProgress = math.huge, run.segment, run.progress
+	for index = run.segment, count - 1 do
+		if cumulative[index] > window then
 			break
 		end
 
-		if part:IsA("BasePart") and part.Name ~= "HumanoidRootPart" and part.Transparency < 0.9 then
-			made += 1
-			local shape = part:IsA("Part") and part.Shape or Enum.PartType.Block
-			local ghost = CompLarper.fxPart(part.Size, part.CFrame, color, shape)
-			ghost.Transparency = 0.55
-			tweenService:Create(ghost, fade, { Transparency = 1 }):Play()
-			task.delay(0.45, ghost.Destroy, ghost)
+		local a, b = points[index], points[index + 1]
+		local ab = b - a
+		local lengthSquared = ab:Dot(ab)
+		local alpha = lengthSquared > 0.0001 and math.clamp((predicted - a):Dot(ab) / lengthSquared, 0, 1) or 0
+		local distance = (a + ab * alpha - predicted).Magnitude
+		if distance < bestDistance then
+			bestDistance, bestSegment, bestProgress = distance, index, cumulative[index] + math.sqrt(lengthSquared) * alpha
 		end
 	end
-end
 
----Effects for your own dash.
-function CompLarper.fxDash()
-	local _, root, humanoid = getMe()
-	if not root then
+	run.segment = bestSegment
+	run.progress = math.max(run.progress, bestProgress)
+	run.maxError = math.max(run.maxError, bestDistance)
+	-- Finished the moment the end of the line is reached, so the camera is handed back at once.
+	local remaining = run.total - run.progress
+	if remaining <= 4 or (predicted - points[count]).Magnitude < 5 then
+		CompLarper.stopPattern("done")
 		return
 	end
 
-	if Settings.fxDashPop then
-		local feet = Vector3.new(root.Position.X, CompLarper.fxGround(root.Position), root.Position.Z)
-		CompLarper.fxShockwave(feet, 0.55)
-		CompLarper.fxCore(feet + Vector3.new(0, 1, 0), 0.5)
-	end
-
-	if Settings.fxAfterimage then
-		for index = 0, 3 do
-			task.delay(index * 0.06, CompLarper.fxAfterimage)
-		end
-	end
-end
-
----A ring of dust when you land from a fall.
----@param position Vector3
-function CompLarper.fxDust(position)
-	local height = CompLarper.fxGround(position)
-	local fade = TweenInfo.new(0.5, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
-	for index = 1, 10 do
-		local angle = index * (math.pi * 2 / 10)
-		local start = Vector3.new(position.X, height + 0.3, position.Z)
-		local puff = CompLarper.fxPart(Vector3.one * 0.6, CFrame.new(start), Color3.fromRGB(215, 215, 215), Enum.PartType.Ball)
-		puff.Material = Enum.Material.SmoothPlastic
-		puff.Transparency = 0.35
-		tweenService:Create(puff, fade, {
-			CFrame = CFrame.new(start + Vector3.new(math.cos(angle) * 6, 0.8, math.sin(angle) * 6)),
-			Size = Vector3.one * 2,
-			Transparency = 1,
-		}):Play()
-		task.delay(0.55, puff.Destroy, puff)
-	end
-end
-
----A shield bubble when you start blocking, bigger when it is a timed block.
----@param root BasePart
----@param perfect boolean
-function CompLarper.fxBlock(root, perfect)
-	local color = perfect and Color3.new(1, 1, 1) or CompLarper.fxColor()
-	local bubble = CompLarper.fxPart(Vector3.one * 6, root.CFrame, color, Enum.PartType.Ball)
-	bubble.Transparency = perfect and 0.45 or 0.7
-	tweenService:Create(bubble, TweenInfo.new(0.35, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
-		Size = Vector3.one * (perfect and 13 or 9),
-		Transparency = 1,
-	}):Play()
-	task.delay(0.4, bubble.Destroy, bubble)
-
-	if perfect then
-		CompLarper.fxPulse(Color3.new(1, 1, 1), 0.12)
-		CompLarper.fxShards(root.Position, 1.2)
-		CompLarper.fxCore(root.Position, 1.2)
-	end
-end
-
----Pulse a coloured outline on someone who is attacking.
----@param character Model
----@param color Color3
----@param duration number
-function CompLarper.fxOutline(character, color, duration)
-	local fx = CompLarper.fx
-	local old = fx.outlines[character]
-	if old then
-		old:Destroy()
-	end
-
-	local outline = newInstance("Highlight", {
-		Adornee = character,
-		FillTransparency = 1,
-		OutlineColor = color,
-		OutlineTransparency = 0,
-		DepthMode = Enum.HighlightDepthMode.AlwaysOnTop,
-	}, CompLarper.vfxFolder())
-	fx.outlines[character] = outline
-	tweenService:Create(outline, TweenInfo.new(0.16, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true), { OutlineTransparency = 0.75 }):Play()
-	task.delay(duration, function()
-		if fx.outlines[character] == outline then
-			fx.outlines[character] = nil
-		end
-		outline:Destroy()
-	end)
-end
-
----Rings that close in on your feet when a big move is coming.
-function CompLarper.fxWarnRing()
-	local _, root = getMe()
-	if not root then
+	-- Stopped short of the end with no dash left that would help: let go, do not keep holding the camera.
+	if run.dashes > 0 and speed < 10 and now - run.lastDash > 0.6 and (remaining < draw.reach * 0.6 or run.dashes >= 5) then
+		CompLarper.stopPattern("done")
 		return
 	end
 
-	local height = CompLarper.fxGround(root.Position)
-	for index = 0, 1 do
-		task.delay(index * 0.22, function()
-			local ring = CompLarper.fxPart(Vector3.new(0.2, 16, 16), CFrame.new(root.Position.X, height, root.Position.Z) * CFrame.Angles(0, 0, math.rad(90)), Color3.fromRGB(255, 70, 70), Enum.PartType.Cylinder)
-			ring.Transparency = 0.2
-			tweenService:Create(ring, TweenInfo.new(0.3, Enum.EasingStyle.Quad, Enum.EasingDirection.In), { Size = Vector3.new(0.2, 5, 5), Transparency = 0.8 }):Play()
-			task.delay(0.34, ring.Destroy, ring)
-		end)
-	end
-end
-
----One edge streak for the speed lines.
-function CompLarper.fxSpeedLine()
-	local left = math.random() < 0.5
-	local y = 0.08 + math.random() * 0.84
-	local width = 0.08 + math.random() * 0.1
-	local startX = left and 0.0 or 1 - width
-	local line = newInstance("Frame", {
-		Position = UDim2.fromScale(startX, y),
-		Size = UDim2.new(width, 0, 0, 2),
-		BackgroundColor3 = Color3.new(1, 1, 1),
-		BackgroundTransparency = 0.45,
-		BorderSizePixel = 0,
-	}, CompLarper.fxScreen())
-	tweenService:Create(line, TweenInfo.new(0.22, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {
-		Position = UDim2.fromScale(left and 0.3 or 0.7 - width, y),
-		BackgroundTransparency = 1,
-	}):Play()
-	task.delay(0.25, line.Destroy, line)
-end
-
----One tick of the emote effect around the character.
----@param root BasePart
----@param style string
-function CompLarper.fxEmoteTick(root, style)
-	local fx = CompLarper.fx
-	local position = root.Position
-	local feet = Vector3.new(position.X, position.Y - 2.5, position.Z)
-
-	if style == "Rings" then
-		local ring = CompLarper.fxPart(Vector3.new(0.15, 3, 3), CFrame.new(feet) * CFrame.Angles(0, 0, math.rad(90)), CompLarper.fxColor(), Enum.PartType.Cylinder)
-		tweenService:Create(ring, TweenInfo.new(1, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
-			CFrame = CFrame.new(feet + Vector3.new(0, 7, 0)) * CFrame.Angles(0, 0, math.rad(90)),
-			Size = Vector3.new(0.15, 6, 6),
-			Transparency = 1,
-		}):Play()
-		task.delay(1.05, ring.Destroy, ring)
-	elseif style == "Hearts" or style == "Notes" then
-		local symbols = style == "Hearts" and { "♥" } or { "♪", "♫" }
-		local colors = style == "Hearts" and { Color3.fromRGB(255, 110, 170), Color3.fromRGB(255, 70, 110) } or { Color3.fromRGB(120, 220, 255), Color3.fromRGB(255, 220, 120) }
-		local offset = Vector3.new((math.random() - 0.5) * 4, 1 + math.random(), (math.random() - 0.5) * 4)
-		CompLarper.fxPopup(position + offset, symbols[math.random(1, #symbols)], colors[math.random(1, #colors)], 30, 5, 1.3)
-	elseif style == "Fireflies" then
-		local start = position + Vector3.new((math.random() - 0.5) * 8, math.random() * 3 - 1, (math.random() - 0.5) * 8)
-		local fly = CompLarper.fxPart(Vector3.one * 0.35, CFrame.new(start), Color3.fromRGB(200, 255, 120), Enum.PartType.Ball)
-		tweenService:Create(fly, TweenInfo.new(2, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut), {
-			CFrame = CFrame.new(start + Vector3.new((math.random() - 0.5) * 4, 2 + math.random() * 2, (math.random() - 0.5) * 4)),
-			Transparency = 1,
-		}):Play()
-		task.delay(2.05, fly.Destroy, fly)
-	else
-		for _ = 1, 2 do
-			local angle = math.random() * math.pi * 2
-			local radius = 2.2 + math.random()
-			local start = feet + Vector3.new(math.cos(angle) * radius, 0, math.sin(angle) * radius)
-			local spark = CompLarper.fxPart(Vector3.one * 0.4, CFrame.new(start), math.random() < 0.5 and CompLarper.fxColor() or Color3.new(1, 1, 1), Enum.PartType.Ball)
-			tweenService:Create(spark, TweenInfo.new(0.9, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
-				CFrame = CFrame.new(start + Vector3.new(-math.sin(angle) * 1.5, 6.5, math.cos(angle) * 1.5)),
-				Size = Vector3.one * 0.05,
-				Transparency = 1,
-			}):Play()
-			task.delay(0.95, spark.Destroy, spark)
-		end
-	end
-end
-
----One drifting particle of the ambient weather.
----@param root BasePart
----@param kind string
-function CompLarper.fxAmbientSpawn(root, kind)
-	local fx = CompLarper.fx
-	if fx.alive >= 30 then
+	if bestDistance > 30 and now - run.startedAt > 0.6 then
+		CompLarper.stopPattern("lost the line")
 		return
 	end
 
-	local center = root.Position
-	local drift = Vector3.new((math.random() - 0.5) * 80, 0, (math.random() - 0.5) * 80)
-	local part, goal, life
-	if kind == "Embers" then
-		local start = center + drift + Vector3.new(0, -4, 0)
-		part = CompLarper.fxPart(Vector3.one * 0.3, CFrame.new(start), Color3.fromRGB(255, 150 + math.random(0, 60), 60), Enum.PartType.Ball)
-		goal = CFrame.new(start + Vector3.new((math.random() - 0.5) * 8, 22, (math.random() - 0.5) * 8))
-		life = 3.5
-	else
-		local start = center + drift + Vector3.new(0, 24, 0)
-		local snow = kind == "Snow"
-		part = CompLarper.fxPart(snow and Vector3.one * 0.35 or Vector3.new(0.5, 0.05, 0.35), CFrame.new(start) * CFrame.Angles(math.random() * 6, math.random() * 6, 0), snow and Color3.new(1, 1, 1) or Color3.fromRGB(255, 160, 205), snow and Enum.PartType.Ball or Enum.PartType.Block)
-		goal = CFrame.new(start + Vector3.new((math.random() - 0.5) * 14, -28, (math.random() - 0.5) * 14)) * CFrame.Angles(math.random() * 6, math.random() * 6, math.random() * 6)
-		life = snow and 6 or 5
-	end
+	-- Pure pursuit: the dash heading follows the camera with a lag, so the camera is held ahead of
+	-- the real heading by (turn rate the line needs) x (that lag). Steer Ahead is how far up the line we
+	-- aim, Turn Boost is how much of the lag we lead by.
+	local steer = Settings.drawSteer / 100
+	local boost = Settings.drawTurn / 100
+	local lookAhead = math.clamp(3 + steer * draw.reach * 0.4 + speed * 0.06, 3, math.max(3, remaining))
+	local toAim = CompLarper.pathPoint(run, math.min(run.progress + lookAhead, run.total)) - predicted
+	local look = camera.CFrame.LookVector * flat
+	if toAim.Magnitude > 0.5 and look.Magnitude > 0.05 then
+		look = look.Unit
+		local aim = toAim.Unit
+		local target = aim
+		local lead = 0
 
-	part.Transparency = 0.2
-	fx.alive += 1
-	tweenService:Create(part, TweenInfo.new(life, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut), { CFrame = goal, Transparency = 1 }):Play()
-	task.delay(life + 0.05, function()
-		fx.alive -= 1
-		part:Destroy()
-	end)
-end
+		if speed > 30 then
+			local heading = velocity.Unit
+			local alpha = CompLarper.angleTo(heading, aim)
+			local turnRate = speed * 2 * math.sin(math.clamp(alpha, -math.pi / 2, math.pi / 2)) / math.max(toAim.Magnitude, 2)
+			local lag = 0.12 * (0.4 + 1.2 * boost)
+			lead = math.clamp(turnRate * lag, -math.rad(100), math.rad(100))
 
----Route a combat event to its effects. Never lets an effect error reach the combat code.
----@param name string
----@param first any
----@param second any
-function CompLarper.fxEvent(name, first, second)
-	pcall(function()
-		if name == "dash" then
-			CompLarper.fxDash()
-		elseif name == "hurt" then
-			local humanoid, character = first, second
-			local _, myRoot = getMe()
-			local root = character:FindFirstChild("HumanoidRootPart")
-			if myRoot and root and os.clock() - (CompLarper.lastM1At or 0) < 0.6 and (root.Position - myRoot.Position).Magnitude <= 16 then
-				CompLarper.fxHit(root.Position, character)
+			-- On straight stretches the gap between camera and dash is the steady offset, not the lag.
+			if math.abs(turnRate) < 0.3 then
+				local measured = CompLarper.angleTo(look, heading)
+				run.offset = math.clamp(run.offset + (measured - run.offset) * 0.25, -1.2, 1.2)
 			end
-		elseif name == "threat" then
-			local ctx, entry = first, second
-			if not (entry.threat and ctx.root) then
+
+			target = (CFrame.Angles(0, lead, 0) * heading)
+		end
+
+		local angle = CompLarper.angleTo(look, target.Unit) - run.offset
+		angle = math.atan2(math.sin(angle), math.cos(angle))
+		run.error = CompLarper.angleTo(look, aim) - run.offset
+		run.error = math.atan2(math.sin(run.error), math.cos(run.error))
+
+		-- The lead already carries the bend, so most of the remaining angle is closed every frame.
+		local share = 1 - (1 - (0.55 + 0.4 * boost)) ^ (delta * 60)
+		local limit = math.rad(2400) * delta
+		local step = math.clamp(angle * share, -limit, limit)
+		local pivot = myRoot.Position
+		camera.CFrame = CFrame.new(pivot) * CFrame.Angles(0, step, 0) * (CFrame.new(-pivot) * camera.CFrame)
+	end
+
+	-- Learn how far one dash really goes.
+	if run.dashStart then
+		run.peak = math.max(run.peak, speed)
+		if run.peak > 30 and speed < 15 then
+			local moved = (position - run.dashStart).Magnitude
+			if moved > 8 and moved < 120 then
+				draw.reach = draw.measured and (draw.reach * 0.6 + moved * 0.4) or moved
+				draw.measured = true
+				shared.CompLarperReach = draw.reach
+			end
+
+			run.dashStart = nil
+		end
+	end
+
+	-- Dash forward again once the last dash is over and the camera points along the line.
+	if run.dashes < 5 and remaining > 8 and now - run.lastDash >= 0.4 and speed < 22 then
+		run.waitSince = run.waitSince or now
+		local aligned = run.error ~= nil and math.abs(run.error) < 0.2
+		if aligned or now - run.waitSince > 0.25 then
+			local remote = getRemote()
+			if remote then
+				remote:FireServer({ Dash = Enum.KeyCode.W, Key = Enum.KeyCode.Q, Goal = "KeyPress" })
+				run.dashes += 1
+				run.lastDash = now
+				run.dashStart = position
+				run.peak = 0
+				run.waitSince = nil
+			end
+		end
+	end
+end
+
+---Watch the enemy after our uppercut and learn how long it takes to launch them.
+---A miss with the tech already sent means it went out too early, so the delay grows.
+---@param startedAt number
+---@param teched boolean
+function CompLarper.watchLaunch(startedAt, teched)
+	local _, myRoot = getMe()
+	local enemy = myRoot and getNearestTarget(myRoot, 14)
+	if not enemy then
+		return
+	end
+
+	local baseY = enemy.Position.Y
+	task.spawn(function()
+		while os.clock() - startedAt < 1.4 do
+			runService.Heartbeat:Wait()
+			if not enemy.Parent then
 				return
 			end
 
-			if Settings.fxOutline and ctx.root.Parent then
-				local color = ctx.kind == "UPPERCUT" and Color3.fromRGB(255, 60, 60) or Color3.fromRGB(255, 160, 60)
-				CompLarper.fxOutline(ctx.root.Parent, color, math.clamp(entry.length or 0.7, 0.3, 1.2))
+			if enemy.AssemblyLinearVelocity.Y > 25 or enemy.Position.Y - baseY > 3 then
+				local measured = math.clamp(os.clock() - startedAt, 0.05, 1.2)
+				shared.CompLarperHit = shared.CompLarperHit and (shared.CompLarperHit * 0.6 + measured * 0.4) or measured
+				log(string.format("tech: uppercut launched them after %.0f ms (learned %.0f ms)", measured * 1000, shared.CompLarperHit * 1000))
+				return
 			end
+		end
 
-			if Settings.fxWarnRing and (ctx.kind == "UPPERCUT" or ctx.kind == "BARRAGE") and ctx.distance <= 30 then
-				CompLarper.fxWarnRing()
-			end
+		-- Nothing launched. If the tech cancelled the swing, push the delay later.
+		if teched then
+			shared.CompLarperHit = math.min((shared.CompLarperHit or 0.25) + 0.05, 0.7)
+			log(string.format("tech: no launch seen, delay raised to %.0f ms", shared.CompLarperHit * 1000))
 		end
 	end)
 end
 
----Per frame: the effects that watch you instead of a combat event.
----@param delta number
-function CompLarper.updateFx(delta)
-	local fx = CompLarper.fx
-	local character, root, humanoid = getMe()
-	if not (character and root and humanoid) then
-		fx.lastHealth = nil
-		return
+---Seconds to wait before the tech so it goes out after the uppercut lands.
+---The learned time is a round trip (we see the launch a ping late), so the lead is taken off.
+---@param track AnimationTrack?
+---@return number
+function CompLarper.techDelay(track)
+	local delay = Settings.drawDelay / 1000
+	if not Settings.drawAutoDelay then
+		return delay
 	end
 
-	local now = os.clock()
-	local any = Settings.fxFlash or Settings.fxBlock or Settings.fxDust or Settings.fxSpeedLines or Settings.fxEmote or Settings.fxAmbient ~= "Off"
-	if not any then
-		fx.lastHealth = humanoid.Health
-		return
+	local hit = shared.CompLarperHit
+	if hit then
+		return delay + math.max(0, hit - getLead()) + 0.02
 	end
 
-	-- Red flash when you take damage.
-	if Settings.fxFlash and fx.lastHealth and humanoid.Health < fx.lastHealth - 1 then
-		CompLarper.fxPulse(Color3.fromRGB(255, 50, 50), 0.22)
-	end
-	fx.lastHealth = humanoid.Health
-
-	-- Shield bubble on a new block, bigger when an attack is close.
-	if Settings.fxBlock and now - fx.checkAt >= 0.05 then
-		fx.checkAt = now
-		local blocking = isBlocking(character)
-		if blocking and not fx.blocking and now - fx.blockAt > 0.2 then
-			fx.blockAt = now
-			local perfect = false
-			for _, entry in pairs(moves) do
-				if entry.root and entry.root.Parent and (entry.root.Position - root.Position).Magnitude < 14 then
-					perfect = true
-					break
-				end
-			end
-			CompLarper.fxBlock(root, perfect)
-		end
-		fx.blocking = blocking
-	end
-
-	-- Dust on a hard landing.
-	local air = humanoid.FloorMaterial == Enum.Material.Air
-	if air then
-		fx.fallSpeed = math.min(fx.fallSpeed, root.AssemblyLinearVelocity.Y)
-	else
-		if fx.wasAir and fx.fallSpeed < -22 and Settings.fxDust then
-			CompLarper.fxDust(root.Position)
-		end
-		fx.fallSpeed = 0
-	end
-	fx.wasAir = air
-
-	-- Streaks at the screen edge while you move fast.
-	if Settings.fxSpeedLines and now - fx.lineAt >= 0.03 and (root.AssemblyLinearVelocity * Vector3.new(1, 0, 1)).Magnitude > 45 then
-		fx.lineAt = now
-		CompLarper.fxSpeedLine()
-	end
-
-	-- Emotes: the game marks them with a DoingEmote child.
-	local emoting = Settings.fxEmote and character:FindFirstChild("DoingEmote") ~= nil
-	if emoting and not fx.emoting then
-		fx.emoteStartedAt = now
-		fx.emoteStyle = Settings.fxEmoteStyle
-		if fx.emoteStyle == "Random" then
-			fx.emoteStyle = ({ "Sparkles", "Rings", "Hearts", "Notes", "Fireflies" })[math.random(1, 5)]
-		end
-
-		local feet = Vector3.new(root.Position.X, root.Position.Y - 2.5, root.Position.Z)
-		CompLarper.fxShockwave(feet, 0.7)
-		CompLarper.fxCore(feet + Vector3.new(0, 1, 0), 0.7)
-	end
-	fx.emoting = emoting
-
-	if emoting and now - fx.emoteAt >= (fx.emoteStyle == "Rings" and 0.35 or 0.14) then
-		fx.emoteAt = now
-		CompLarper.fxEmoteTick(root, fx.emoteStyle)
-	end
-
-	-- Falling petals, rising embers or snow.
-	local ambient = Settings.fxAmbient
-	if ambient ~= "Off" and now - fx.petalAt >= 0.2 then
-		fx.petalAt = now
-		CompLarper.fxAmbientSpawn(root, ambient)
-	end
+	-- Nothing learned yet: a guess from the swing length until the first launch is seen.
+	return delay + (track and track.Length * 0.35 or 0.25)
 end
 
----Remove every custom effect.
-function CompLarper.fxStop()
-	local fx = CompLarper.fx
-	for _, own in ipairs({ fx.folder, fx.screen }) do
-		pcall(own.Destroy, own)
+---Tech out of an uppercut: press Q and run the active pattern.
+---@param reason string
+---@param track AnimationTrack?
+function CompLarper.tech(reason, track)
+	local now = os.clock()
+	if not (Settings.drawOnUppercut and Settings.drawPattern) or now < (CompLarper.techAt or 0) then
+		return
 	end
-	fx.folder, fx.screen = nil, nil
-	table.clear(fx.outlines)
+
+	CompLarper.techAt = now + 1.5
+	local delay = CompLarper.techDelay(track)
+	log(string.format("tech: %s, waiting %.0f ms", reason, delay * 1000))
+	CompLarper.watchLaunch(now, true)
+	task.delay(delay, function()
+		CompLarper.startPattern(true)
+	end)
+end
+
+---Start the active pattern toward the nearest enemy, or cancel it when it is already running.
+---@param auto boolean? Started by a trigger: dash at once and never cancel a run.
+function CompLarper.startPattern(auto)
+	local draw = CompLarper.draw
+	if not Settings.drawPattern then
+		notify("Draw Pattern is off", "bad")
+		return
+	end
+
+	if draw.run then
+		if not auto then
+			CompLarper.stopPattern("cancelled")
+			notify("Pattern cancelled", "dim")
+		end
+
+		return
+	end
+
+	local pattern = draw.active
+	if #pattern < 2 then
+		-- No pattern drawn: a trigger still techs with a plain dash.
+		if auto then
+			local remote = getRemote()
+			if remote then
+				remote:FireServer({ Dash = EVASIVE_KEYS[Settings.evasiveDirection] or Enum.KeyCode.S, Key = Enum.KeyCode.Q, Goal = "KeyPress" })
+			end
+		else
+			notify("Draw and use a pattern first", "bad")
+		end
+
+		return
+	end
+
+	local _, myRoot, humanoid = getMe()
+	local camera = workspace.CurrentCamera
+	if not (myRoot and humanoid and humanoid.Health > 0 and camera) then
+		return
+	end
+
+	stopLock()
+
+	-- Up on the pad is the way to the enemy; with nobody near it is where the camera looks.
+	local flat = Vector3.new(1, 0, 1)
+	local target = getNearestTarget(myRoot, 90)
+	local facing = ((target and (target.Position - myRoot.Position)) or camera.CFrame.LookVector) * flat
+	if facing.Magnitude < 0.1 then
+		facing = Vector3.new(0, 0, -1)
+	end
+
+	local forward = facing.Unit
+	local right = forward:Cross(Vector3.yAxis)
+
+	-- Fit To Dash stretches the pattern so its farthest point sits on the dash circle.
+	local farthest = 0
+	for _, point in ipairs(pattern) do
+		farthest = math.max(farthest, math.sqrt(point.x * point.x + point.y * point.y))
+	end
+
+	local scale = (Settings.drawFit and farthest > 0.5) and draw.reach / farthest or 1
+	local origin = myRoot.Position * flat
+	local raw = { origin }
+	for _, point in ipairs(pattern) do
+		table.insert(raw, origin + right * (point.x * scale) + forward * (point.y * scale))
+	end
+
+	-- Even spacing and no hand shake, so the camera follows the line and not the wobble.
+	local points = CompLarper.smoothPath(raw, 2)
+	local cumulative = { 0 }
+	for index = 2, #points do
+		cumulative[index] = cumulative[index - 1] + (points[index] - points[index - 1]).Magnitude
+	end
+
+	if cumulative[#cumulative] < 4 then
+		notify("Pattern is too short", "bad")
+		return
+	end
+
+	draw.run = {
+		points = points,
+		cumulative = cumulative,
+		total = cumulative[#cumulative],
+		segment = 1,
+		progress = 0,
+		dashes = 0,
+		lastDash = 0,
+		peak = 0,
+		offset = 0,
+		maxError = 0,
+		startedAt = os.clock(),
+	}
+
+	-- A tech presses Q right away, even while flying, so turn onto the line first.
+	if auto then
+		local look = camera.CFrame.LookVector * flat
+		local first = points[math.min(#points, 4)] - origin
+		if look.Magnitude > 0.05 and first.Magnitude > 0.1 then
+			local pivot = myRoot.Position
+			camera.CFrame = CFrame.new(pivot) * CFrame.Angles(0, CompLarper.angleTo(look.Unit, first.Unit), 0) * (CFrame.new(-pivot) * camera.CFrame)
+		end
+
+		local remote = getRemote()
+		if remote then
+			remote:FireServer({ Dash = Enum.KeyCode.W, Key = Enum.KeyCode.Q, Goal = "KeyPress" })
+			draw.run.dashes = 1
+			draw.run.lastDash = os.clock()
+			draw.run.dashStart = origin
+		end
+	end
+
+	-- After the camera script, so our turn is the last word each frame.
+	runService:BindToRenderStep("CompLarperPattern", Enum.RenderPriority.Camera.Value + 1, CompLarper.updatePattern)
+	log(string.format("pattern started: %s, %d points, scale %.2f", draw.activeName, #pattern, scale))
 end
 
 ---Per frame steps in the order they must run.
@@ -8146,9 +7467,7 @@ local STEPS = {
 	"updateUppercutMacro",
 	"updateWakeup",
 	"updateBackground",
-	"updateFx",
 	"updateIsland",
-	"updateFooter",
 	"updateBlockController",
 	"resyncBlock",
 	"updateCounterBait",
@@ -8163,6 +7482,7 @@ local stepErrors = {}
 function CompLarper.init()
 	CompLarper.autoLoad()
 	CompLarper.buildGui()
+	CompLarper.loadPatterns()
 	Bot.cleanBinds()
 	Bot.cleanLearned()
 
@@ -8188,7 +7508,7 @@ end
 
 ---Tear everything down and restore touched state.
 function CompLarper.detach()
-	CompLarper.fxStop()
+	CompLarper.stopPattern()
 	-- Flush pending settings, but never before they were loaded.
 	if UI.snapshot then
 		UI.saveAccumulator = 3
@@ -8199,6 +7519,11 @@ function CompLarper.detach()
 		connection:Disconnect()
 	end
 	table.clear(connections)
+
+	for animator, connection in pairs(Bot.enemyConns) do
+		connection:Disconnect()
+		Bot.enemyConns[animator] = nil
+	end
 
 	for track in pairs(dashes) do
 		untrackDash(track, true)
